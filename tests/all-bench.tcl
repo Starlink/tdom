@@ -5,7 +5,7 @@
 # 
 # Copyright (c) 2007 by Rolf Ade (rolf@pointsman.de).
 #
-# $Id: all-bench.tcl,v 1.1 2007/09/27 23:17:02 rolf Exp $
+# $Id$
 #
 # The script knows the options:
 #
@@ -98,12 +98,9 @@ foreach {arg argValue} $argv {
 
 if {[llength $interpPaths] == 0} {
     lappend interpPaths [file dirname [info nameofexecutable]]
-    puts $interpPaths
 }
 
-puts [bench::locate $interpPattern $interpPaths]
-
-set interps [bench::versions [bench::locate $interpPattern $interpPaths]]
+set interps [bench::locate $interpPattern $interpPaths]
 
 if {![llength $interps]} {
     puts stderr "No interpreters found"
@@ -123,9 +120,12 @@ if {![llength $benchfiles]} {
     exit 1
 }
 
-set run $cmd
-lappend run $interps $benchfiles
-set results [eval $run]
+set results ""
+foreach interp $interps {
+    set run $cmd
+    lappend run $interp $benchfiles
+    set results [::bench::merge $results [eval $run]]
+}
 if {$norm ne ""} {
     set results [::bench::norm $results $norm]
 }

@@ -1,20 +1,20 @@
 <html>
 <head>
-<link rel="stylesheet" href="manpage.css"><title>tDOM manual: domNode</title><meta name="xsl-processor" content="Jochen Loewer (loewerj@hotmail.com), Rolf Ade (rolf@pointsman.de) et. al."><meta name="generator" content="$RCSfile: domNode.html,v $ $Revision: 1.24 $">
+<link rel="stylesheet" href="manpage.css"><title>tDOM manual: domNode</title><meta name="xsl-processor" content="Jochen Loewer (loewerj@hotmail.com), Rolf Ade (rolf@pointsman.de) et. al."><meta name="generator" content="$RCSfile: tmml-html.xsl,v $ $Revision: 1.11 $"><meta charset="utf-8">
 </head><body>
 <div class="header">
 <div class="navbar" align="center">
-<a href="#SECTid0x80a9a60">NAME</a> · <a href="#SECTid0x80a7378">SYNOPSIS</a> · <a href="#SECTid0x80967a8"> DESCRIPTION </a> · <a href="#SECTid0x80d2050">SEE ALSO</a> · <a href="#SECTid0x80d2270">KEYWORDS</a>
+<a href="#SECTid0x5591025145c0">NAME</a> Â· <a href="#SECTid0x55910254f700">SYNOPSIS</a> Â· <a href="#SECTid0x55910261bf40"> DESCRIPTION </a> Â· <a href="#SECTid0x55910268a9b0">SEE ALSO</a> Â· <a href="#SECTid0x55910268ad40">KEYWORDS</a>
 </div><hr class="navsep">
 </div><div class="body">
-  <h2><a name="SECTid0x80a9a60">NAME</a></h2><p class="namesection">
+  <h2><a name="SECTid0x5591025145c0">NAME</a></h2><p class="namesection">
 <b class="names">domNode - </b><br>Manipulates an instance of a DOM node object</p>
 
 
 
-  <h2><a name="SECTid0x80a7378">SYNOPSIS</a></h2><pre class="syntax"> $nodeObject <i class="m">method</i>  <i class="m">arg arg ...</i>
+  <h2><a name="SECTid0x55910254f700">SYNOPSIS</a></h2><pre class="syntax"> $nodeObject <i class="m">method</i>  <i class="m">arg arg ...</i>
 </pre>
-  <h2><a name="SECTid0x80967a8"> DESCRIPTION </a></h2><p>This command manipulates one particular instance of a DOM node object.
+  <h2><a name="SECTid0x55910261bf40"> DESCRIPTION </a></h2><p>This command manipulates one particular instance of a DOM node object.
 <i class="m">method</i> indicates a specific method of the node class. These methods
 should closely conform to the W3C recommendation "Document Object Model
 (Core) Level 1" (<a href="http://www.w3.org/TR/REC-DOM-Level-1/level-one-core.html">http://www.w3.org/TR/REC-DOM-Level-1/level-one-core.html</a>)
@@ -44,7 +44,7 @@ nodes.</dd>
         <dt>
 <b class="method">nodeValue</b> <i class="m">?newValue?</i>
 </dt>
-        <dd>Returns the value of that node object. This is the the text or
+        <dd>Returns the value of that node object. This is the text or
 the data for element nodes of type TEXT_NODE, COMMENT_NODE,
 PROCESSING_INSTRUCTION_NODE or CDATA_SECTION_NODE). Otherwise it is empty. If
 the node is a TEXT_NODE, COMMENT_NODE or PROCESSING_INSTRUCTION_NODE and the
@@ -55,7 +55,7 @@ value.</dd>
 
       
         <dt><b class="method">hasChildNodes</b></dt>
-        <dd>Returns 1 if the has children. Otherwise 0 is returned.</dd>
+        <dd>Returns 1 if the node has children. Otherwise 0 is returned.</dd>
       
 
       
@@ -77,7 +77,7 @@ the node in the sense of the DOM recommendation. This nodeList object is
 "live" in the sense that, for instance, changes to the children of
 the node object that it was created from are immediately reflected in the nodes
 returned by the NodeList accessors; it is not a static snapshot of the content
-of the node. The both accessors know by the nodeList object are "item
+of the node. The two accessors known by the nodeList object are "item
 &lt;index&gt;", which returns the indexth item in the collection, and
 "length", which returns the number of nodes in the list.</dd>
       
@@ -100,7 +100,7 @@ of the node. The both accessors know by the nodeList object are "item
         <dt>
 <b class="method">nextSibling</b>  <b class="variable">?objVar?</b>
 </dt>
-        <dd>Returns the next sibling relativ to the current node as a node
+        <dd>Returns the next sibling relative to the current node as a node
 object.</dd>
       
 
@@ -108,7 +108,7 @@ object.</dd>
         <dt>
 <b class="method">previousSibling</b> <b class="variable">?objVar?</b>
 </dt>
-        <dd>Returns the next sibling relativ to the current node as a node
+        <dd>Returns the next sibling relative to the current node as a node
 object.</dd>
       
 
@@ -133,8 +133,8 @@ matching (glob style) <i class="m">localname</i> and having the given namespace
         <dt>
 <b class="method">getElementById</b> <i class="m">id</i>
 </dt>
-        <dd>Returns the node having a id attribute with value
-<i class="m">id</i> or the emtpy string, if no node has an id attribute with that value.</dd>
+        <dd>Returns the node having an id attribute with value
+<i class="m">id</i> or the empty string if no node has an id attribute with that value.</dd>
       
 
       
@@ -149,7 +149,7 @@ matching (glob style) <i class="m">localname</i> and having the given namespace
         <dt>
 <b class="method">getAttribute</b> <i class="m">attributeName  ?defaultValue?</i>
 </dt>
-        <dd>Returns the value of the attribute <i class="m">attributeName</i>. If
+        <dd>Returns the value of the attribute <i class="m">attributeName</i>. If the
 attribute is not available <i class="m">defaultValue</i> is returned.</dd>
       
 
@@ -159,10 +159,11 @@ attribute is not available <i class="m">defaultValue</i> is returned.</dd>
 ?attributeName newValue ...?</i>
 </dt>
         <dd>Sets the value for one or more attributes. Every
-<i class="m">attributeName</i> is set to the corresponding <i class="m">newValue</i>. If there
-isn't an attribute for one or more of the <i class="m">attributeName</i> this will
-create that attribute.</dd>
-
+        <i class="m">attributeName</i> is set to the corresponding
+        <i class="m">newValue</i>. If there isn't an attribute for one or more
+        of the <i class="m">attributeName</i>, this will create that attribute.
+        It is not recommended to set attributes that look like XML
+        namespace declarations.</dd>
       
 
       
@@ -199,7 +200,7 @@ that attribute the <i class="m">defaultValue</i> is returned.</dd>
 <p>Sets the value for one or more full qualified
 attributes. Every attribute <i class="m">qualifiedName</i> with the namespace URI
 <i class="m">uri</i> will be set to <i class="m">newValue</i>. This will create a new attribute, if
-it wasn't avialble before. If you want to set an attribute within a namespace
+it wasn't available before. If you want to set an attribute within a namespace
 you must specify the attribute name with prefix, even if you want to set an
 already existing attribute to a new value. While searching, if the attribute
 already exists, only the given <i class="m">uri</i> and the localname of the
@@ -207,23 +208,16 @@ already exists, only the given <i class="m">uri</i> and the localname of the
 
         <pre class="example">$node setAttributeNS "http://some.uri.com/wow" prefix:attr1 attrValue</pre>
 
-<p>If the uri is the empty string and the attribute name hasn't a prefix, this
-method has the same effect as the method <b>setAttribute</b>.</p>
+<p>If the uri is the empty string and the attribute name has no
+prefix, this method has the same effect as the method
+<b>setAttribute</b>.</p>
 
         <pre class="example">$node setAttributeNS "" attri "some Value"</pre>
 
-<p>XML namespace nodes are not in any namespace. Set them this way:</p>
-
-        <pre class="example">$node setAttributeNS "" xmlns:myprefix "myNamespaceURI"
-$node setAttributeNS "" xmlns "newDefaultNamespace"</pre>
-
-<p>If your <i class="m">qualifiedName</i> has the prefix "xml" and you give the empty
-string as <i class="m">uri</i>, the namespace of the attribute defaults to
-"http://www.w3.org/XML/1998/namespace", as the DOM 2 recommendation
-requests. With the exceptions of the special prefixes "xmlns" and "xml" you
-always must provide a non emtpy <i class="m">uri</i>, if your <i class="m">qualifiedName</i> has a
-prefix.</p>
-        </dd>
+<p>With the exceptions of the special prefixes "xmlns" and "xml" you
+always must provide a non empty <i class="m">uri</i> if your <i class="m">qualifiedName</i> has a
+prefix. It is not recommended to set XML namespace declarations. The effects are complicated and not always obvious up to resulting a not well-formed serializations after further processing.</p>
+</dd>
       
 
       
@@ -238,16 +232,34 @@ prefix.</p>
         <dt>
 <b class="method">attributes</b> <b class="option">?attributeNamePattern?</b>
 </dt>
-        <dd>Returns all attributes matching the <i class="m">attributeNamePattern</i>.
-If <i class="m">attributeNamePattern</i> isn't given all attributes are returned as a Tcl
-list.</dd>
+        <dd>Returns information about the attributes matching the
+        <i class="m">attributeNamePattern</i>. If <i class="m">attributeNamePattern</i>
+        isn't given, information about all attributes are returned.
+        The return value is a Tcl list, the elements just the
+        attribute name in case of non namespaced attributes and three
+        element sublists for namespaced attributes. In case of an
+        "ordinary" namespaced attribute, the sublist elements are
+        {&lt;localname&gt; &lt;prefix&gt; &lt;namespace_uri&gt;}. In the special case of
+        an XML namespace declaration it is {&lt;the prefix defined&gt;
+        &lt;localname&gt; ""}.
+        </dd>
       
 
       
         <dt>
+<b class="method">attributeNames</b> <b class="option">?attributeNamePattern?</b>
+</dt>
+        <dd>Returns a flat list of all attributes names (as found in
+        the XML source) matching the <i class="m">attributeNamePattern</i>. If
+        <i class="m">attributeNamePattern</i> isn't given, all attribute names
+        are returned as a Tcl list.</dd>
+      
+      
+      
+        <dt>
 <b class="method">appendChild</b> <i class="m">newChild</i>
 </dt>
-        <dd>Append <i class="m">newChild</i> to the end of the child list of the
+        <dd>Appends <i class="m">newChild</i> to the end of the child list of the
 node.</dd>
       
 
@@ -255,7 +267,7 @@ node.</dd>
         <dt>
 <b class="method">insertBefore</b> <i class="m">newChild</i>  <i class="m">refChild</i>
 </dt>
-        <dd>Insert <i class="m">newChild</i> before the <i class="m">refChild</i> into the list of
+        <dd>Inserts <i class="m">newChild</i> before the <i class="m">refChild</i> into the list of
 children of node. If <i class="m">refChild</i> is the empty string, insert
 <i class="m">newChild</i> at the end of the child nodes list of that node.</dd>
       
@@ -264,7 +276,7 @@ children of node. If <i class="m">refChild</i> is the empty string, insert
         <dt>
 <b class="method">replaceChild</b> <i class="m">newChild</i>  <i class="m">oldChild</i>
 </dt>
-        <dd>Replace <i class="m">oldChild</i> with <i class="m">newChild</i> in the list of
+        <dd>Replaces <i class="m">oldChild</i> with <i class="m">newChild</i> in the list of
 children of that node. The <i class="m">oldChild</i> node will be part of the
 document fragment list after this operation.</dd>
       
@@ -273,9 +285,9 @@ document fragment list after this operation.</dd>
         <dt>
 <b class="method">removeChild</b> <i class="m">child</i>
 </dt>
-        <dd>Removes <i class="m">child</i> from the list of children of that node
+        <dd>Removes <i class="m">child</i> from the list of children of that node.
 <i class="m">child</i> will be part of the document fragment list after this
-operation. It is not physically deleted.</dd>
+operation.</dd>
       
 
       
@@ -394,26 +406,37 @@ Otherwise an error is generated.</dd>
 
       
           <dt>
-<b class="method">selectNodes</b> <b class="option">?-namespaces prefixUriList?</b> <b class="option">?-cache &lt;boolean&gt;?</b> <i class="m">xpathQuery</i> <b class="option">?typeVar?</b>
+<b class="method">selectNodes</b> <b class="option">?-namespaces prefixUriList?</b> <b class="option">?-cache &lt;boolean&gt;?</b> <b class="option">?-list?</b> <i class="m">xpathQuery</i> <b class="option">?typeVar?</b>
 </dt>
           <dd>
 <p>Returns the result of applying the XPath query
-<i class="m">xpathQuery</i> to the subtree. This can be a
+<i class="m">xpathQuery</i> to the subtree. This result can be a
 string/value, a list of strings, a list of nodes or a list
-of attribute name / value pairs. If <i class="m">typeVar</i> is given
+of attribute name / value pairs. If <i class="m">typeVar</i> argument is given
 the result type name is stored into that variable (empty,
 bool, number, string, nodes, attrnodes or mixed).</p>
 
-<p>The argument <i class="m">xpathQuery</i> has to be a valid XPath
-expression. However, there is one exception to that rule. Tcl variable
-names can appear in the XPath statement at any position where it is
-legal according to the rules of the XPath syntax to put an XPath
-variable. The value of the variable is substituted for the variable
-name. Ignoring the syntax rules of XPath the Tcl variable name may be
-any legal Tcl var name: local variables, global variables, array
-entries and so on.</p>
+<p>The argument <i class="m">xpathQuery</i> has to be a valid XPath 1.0 expression.
+However there are a few exceptions to that rule. Tcl variable
+references (in the usual tcl syntax: $varname) may appear in the XPath
+statement at any position where it is legal according to the rules of
+the XPath syntax to put an XPath variable. Ignoring the syntax rules of
+XPath the Tcl variable name may be any legal Tcl var name: local
+variables, global variables, array entries and so on. The value will
+always be seen as string literal by the xpath engine. Cast the value
+explicitly with the according xpath functions (number(), boolean()) to
+another data type, if needed.</p>
 
-<p>The option <i class="m">-namespaces</i> expects a tcl list with prefix /
+<p>Similar to the way described above to inject literals in a secure
+way into the XPath expression using tcl variable references there is a
+syntax to inject element names from tcl variables. At every place
+where the XPath syntax allows a node test there could be a Tcl
+variable reference (in any form), just the leading $ replaced with %.
+This allows one to select nodes with 'strange' (invalid, according to the
+appropriate XML production rule) node names which may be needed in
+case of working with JSON data.</p>
+
+<p>The option <i class="m">-namespaces</i> expects a Tcl list with prefix /
 namespace pairs as argument. If this option is not given, then any
 namespace prefix within the xpath expression will be first resolved
 against the list of prefix / namespace pairs set with the
@@ -422,27 +445,38 @@ this fails, then the namespace definitions in scope of the context
 node will be used to resolve the prefix. If this option is given, any
 namespace prefix within the xpath expression will be first resolved
 against that given list (and ignoring the document global prefix /
-namespace list). If the list bind the same prefix to different
+namespace list). If the list binds the same prefix to different
 namespaces, then the first binding will win.  If this fails, then the
 namespace definitions in scope of the context node will be used to
 resolve the prefix, as usual.</p>
 
 <p>If the <i class="m">-cache</i> option is used with a true value, then the
-<i class="m">xpathQuery</i> will be looked up in a document specific cache. If the query
-is found, then the stored pre-compiled query will be used. If the
-query isn't found, it will be pre-compiled and stored in the cache,
-for use in further calls. Please notice, that the <i class="m">xpathQuery</i> as given as
-string is used as key for the cache. This means, that equal XPath
-expressions, which differ only in white space are treated as
+<i class="m">xpathQuery</i> will be looked up in a document specific cache. If
+the query is found, then the stored pre-compiled query will be used.
+If the query isn't found, it will be compiled and stored in the cache,
+for use in further calls. Please note that the <i class="m">xpathQuery</i> 
+given as string is used as key for the cache. This means, that equal
+XPath expressions, which differ only in white space are treated as
 different cache entries. Special care is needed, if the XPath
-expression includes namespace prefixes. During pre-compilation, the
-prefixes will be resolved first to the prefix / namespace pairs of
-the <i class="m">-namespaces</i> option, if given, and to the namespaces
-in scope of the context node at pre-compilation time. If the XPath
-is found in the cache, neither the <i class="m">-namespaces</i> option nor
-the namespaces in scope of the context node will be taken in
-account but the already resolved (stored) namespaces will be used
-for the query.</p>
+expression includes namespace prefixes or references to Tcl variables.
+Both namespace prefixes and Tcl variable references will be resolved
+according to the XML prefix namespace mappings and Tcl variable values
+at expression compilation time. If the same XPath expression is used
+later on in a context with other XML prefix namespace mappings or
+values of the used Tcl variables, make sure to first remove the
+compiled expression from the cache with the help of the
+<b class="method">deleteXPathCache</b> method, to force a recompilation.
+Without using the <i class="m">-cache</i> option such consideration is never
+needed.</p>
+
+<p>If the <i class="m">-list</i> option is given then the <i class="m">xpathQuery</i>
+argument is expected to be a Tcl list of XPath queries. Every XPath
+query in this list other than the last one must return a node set
+result. Using the context and namespace resolution rules as without
+the <i class="m">-list</i> option the first query out of the list is run. Every
+node out of the result set of this query is used as context node for
+the next XPath query out of the list and so on. It returns the result
+sets of the last query in the query list concatenated together.</p>
 
 <p>Examples:</p>
           <pre class="example">set paragraphNodes [$node selectNodes {chapter[3]//para[@type='warning' or @type='error'} ]
@@ -459,62 +493,115 @@ set childNodes [$root selectNodes -namespaces {default http://www.defaultnamespa
 
       
         <dt><b class="method">getLine</b></dt>
-        <dd>Returns the line number of that node in the orignal parsed
-XML.</dd>
+        <dd>Returns the line number of that node in the originally
+        parsed XML. The counting starts with 1</dd>
       
       
       
         <dt><b class="method">getColumn</b></dt>
-        <dd>Returns the column number of that node in the orignal parsed
-XML.</dd>
+        <dd>Returns the column number of that node in the originally
+        parsed XML. The counting starts with 0</dd>
+      
+
+      
+        <dt><b class="method">getByteIndex</b></dt>
+        <dd>Returns the byte position of that node in the originally
+        parsed XML. The counting starts with 0.</dd>
       
 
       
         <dt><b class="method">asList</b></dt>
-        <dd>Returns the DOM substree starting form the current node as a
+        <dd>Returns the DOM substree starting from the current node as a
 nested Tcl list.</dd>
       
 
       
         <dt>
-<b class="method">asXML</b> <b class="option">?-indent none/1..8?</b>
-<b class="option">?-channel channelId?</b> <b class="option">?-escapeNonASCII?</b><b class="option">?-escapeAllQuot?</b>
+<b class="method">asXML</b> <b class="option">?-indent none/tabs/1..8?</b> <b class="option">?-channel channelId?</b> <b class="option">?-escapeNonASCII?</b> <b class="option">?-doctypeDeclaration &lt;boolean&gt;?</b> <b class="option">-xmlDeclaration &lt;boolean&gt;?</b> <b class="option">-encString &lt;string&gt;</b> <b class="option">?-escapeAllQuot?</b> <b class="option">?-indentAttrs?</b> <b class="option">?-nogtescape?</b> <b class="option">?-noEmptyElementTag?</b> <b class="option">?-escapeCR?</b> <b class="option">?-escapeTab?</b>
 </dt>
+        <dd>
+<p>Returns the DOM substree starting from the current
+        node as the root node of the result as an (optional indented)
+        XML string or sends the output directly to the given
+        channelId.</p>
 
-        <dd>Returns the DOM substree starting from the current node
-as the root node of the result as an (optional indented) XML string or
-sends the output directly to the given channelId. If the option
-<i class="m">-escapeNonASCII</i> is given, every non 7 bit ASCII character in
-attribute values or element PCDATA content will be escaped as
-character reference in decimal representation. If the option
-<i class="m">-escapeAllQuot</i> is given, quotation marks will be escaped with
-&amp;quot; even in text content of elements.</dd>
+        <p>See the documentation of the
+        <b class="command">domDoc</b> command method
+        <b class="method">asXML</b> for a detailed description of the
+        arguments.</p>
+        </dd>
       
 
       
         <dt>
-<b class="method">asHTML</b> <b class="option">?-channel channelId?</b>
-<b class="option">?-escapeNonASCII?</b>  <b class="option">?-htmlEntities?</b>
+<b class="method">asCanonicalXML</b> <b class="option">?-channel channelId?</b> <b class="option">?-comment?</b>
 </dt>
-        <dd>Returns the DOM substree starting from the current node as the
-root node of the result serialized acording to HTML rules (HTML elements are
-recognized regardless of case, without end tags for emtpy HTML elements etc.),
-as string or sends the output directly to the given channelId. If the option
-<i class="m">-escapeNonASCII</i> is given, every non 7 bit ASCII character in attribute
-values or element PCDATA content will be escaped as character reference in
-decimal representation. If the option <i class="m">-htmlEntities</i> is given, a
-character is outputed using a HTML 4.01 character entity reference, if one is
-defined for it.</dd>
+        <dd>
+<p>Returns the DOM tree as canonical XML string
+        according to the "<a href="http://www.w3.org/TR/2001/REC-xml-c14n-20010315">Canonical
+        XML Version 1.0 W3C Recommendation 15 March 2001</a>" or
+        sends the output directly to the given channelId.</p>
+
+        <p>See the documentation of the
+        <b class="command">domDoc</b> command method
+        <b class="method">asCanonicalXML</b> for a detailed description of the
+        arguments.</p>
+        </dd>
+      
+      
+      
+        <dt>
+<b class="method">asHTML</b> <b class="option">?-channel
+channelId?</b> <b class="option">b?-escapeNonASCII?</b> <b class="option">?-htmlEntities?</b> <b class="option">?-doctypeDeclaration &lt;boolean&gt;?</b> <b class="option">?-breakLines?</b> <b class="option">?-onlyContents?</b>
+</dt>
+        <dd>
+<p>Returns the DOM substree starting from the current
+        node as the root node of the result serialized according to
+        HTML rules (HTML elements are recognized regardless of case,
+        without end tags for empty HTML elements etc.), as string or
+        sends the output directly to the given channelId.</p>
+
+        <p>See the documentation of the <b class="command">domDoc</b>
+        method <b class="method">asHTML</b> for a detailed description of
+        the arguments.</p>
+        </dd>
       
 
       
         <dt><b class="method">asText</b></dt>
           <dd>For ELEMENT_NODEs, the asText method outputs 
 the string-value of every text node descendant of node in document
-order without any escaping. For every other node type, this method outputs the
-the XPath string value of that node.</dd>
+order without any escaping. For every other node type, this method outputs the XPath string value of that node.</dd>
       
 
+      
+        <dt>
+<b class="method">asJSON</b> <b class="option">?-indent none/0..8?</b> <b class="option">?-channel channelId?</b>
+</dt>
+          <dd>
+<p>The asJSON method serializes the subtree starting with the node the method was called on into a valid
+          JSON data string.</p>
+          
+          <p>See the documentation of the <b class="command">domDoc</b>
+          method <b class="method">asJSON</b> for a detailed description of
+          the method</p>
+          </dd>
+      
+
+      
+        <dt>
+<b class="method">asTclValue</b> <b class="option">?typevariable?</b>
+</dt>
+        <dd>
+<p>In case the subtree starting with the node the method
+        was called on includes JSON type information this method
+        returns the JSON data as nested Tcl data structure.</p>
+        <p>See the documentation of the <b class="command">domDoc</b>
+        method <b class="method">asTclValue</b> for a detailed description of
+        the method</p>
+        </dd>
+      
+      
       
         <dt>
 <b class="method">appendFromList</b> <i class="m">list</i>
@@ -538,7 +625,7 @@ given node.</dd>
 </dt>
         <dd>Inserts the nodes created in the <i class="m">tclScript</i> by
 Tcl functions, which have been built using <i class="m">dom createNodeCmd</i>, before the
-<i class="m">refChild</i> into to the list of children of node. If <i class="m">refChild</i> is
+<i class="m">refChild</i> into the list of children of node. If <i class="m">refChild</i> is
 the empty string, the new nodes will be appended.</dd>
       
 
@@ -555,17 +642,20 @@ appends this subtree to the current node.</dd>
 <b class="method">simpleTranslate</b> <i class="m">outputVar</i>
 <i class="m">specifications</i>
 </dt>
-        <dd>Translate the subtree starting at the object node according to
+        <dd>Translates the subtree starting at the object node according to
 the specifications in <i class="m">specifications</i> and outputs the result in the
 variable <i class="m">outputVar</i> . The translation is very similar to Cost Simple
 mode.</dd>
       
 
       
-        <dt><b class="method">toXPath</b></dt>
+        <dt>
+<b class="method">toXPath</b> <i class="m">?-legacy?</i>
+</dt>
         <dd>Returns an XPath, which exactly addresses the given
 node in its document. This XPath is only valid as there are no changes to DOM
-tree made later one.</dd>
+tree made later one. With the -legacy option, other XPath expressions
+are returned, which doesn't work in all cases.</dd>
       
 
       
@@ -575,29 +665,30 @@ tree made later one.</dd>
       
 
       
-        <dt><b class="method">baseURI <i class="m">?URI?</i>
-</b></dt>
+        <dt>
+<b class="method">baseURI</b> <i class="m">?URI?</i>
+</dt>
         <dd>Returns the present baseURI of the node. If the optional 
-argument URI is given, sets the base URI of the node and of all of its child
-nodes out of the same enitity as node to the given URI.</dd>
+argument URI is given, it sets the base URI of the node and of all of its child
+nodes out of the same entity as node to the given URI.</dd>
       
 
       
         <dt>
 <b class="method">disableOutputEscaping</b> <i class="m">?boolean?</i>
 </dt>
-        <dd>This method works only for text nodes; for every other nodes it
+        <dd>This method works only for text nodes; for every other node it
 returns error. Without the optional argument it returns, if disabling output
 escaping is on. The return value 0 means, the characters of the text node will
 be escaped, to generate valid XML, if serialized. This is the default for
 every parsed or created text node (with the exception of that text nodes in a
 result tree of an XSLT transformation, for which disabling output escaping was
-requested explicitely in the stylesheet). The return value 1 means, that output
+requested explicitly in the stylesheet). The return value 1 means, that output
 escaping is disabled for this text node. If such a text node is serialized
-(with asXML or asHTML), it is literarily written, without escaping of the
+(with asXML or asHTML), it is literally written, without escaping of the
 special XML characters. If the optional boolean value <i class="m">boolean</i> is given,
-the flag is set accordingly. You should not set this flag to 1, until you
-really know, what you do.</dd>
+the flag is set accordingly. You should not set this flag to 1 until you
+really know what you do.</dd>
       
 
       
@@ -606,8 +697,8 @@ really know, what you do.</dd>
 </dt>
         <dd>Compares the relative order of the node and <i class="m">refnode</i>. Both
 nodes must be part of the same documents and not out of the fragment list of
-the document. Returns true, if node is in document order (in the sense of the
-XPath 1.0 recommendation) before <i class="m">refnode</i> and false otherwise.</dd>
+the document. Returns true if node is in document order (in the sense of the
+XPath 1.0 recommendation) before <i class="m">refnode</i>, and false otherwise.</dd>
       
 
 
@@ -629,6 +720,7 @@ normalization. </dd>
         <dt>
 <b class="method">xslt</b> <b class="option">?-parameters
 parameterList?</b> <b class="option">?-ignoreUndeclaredParameters?</b>
+<b class="option">?-maxApplyDepth int?</b>
 <b class="option">?-xsltmessagecmd script?</b> <i class="m">stylesheet</i> <i class="m">?outputVar?</i>
 </dt>
         <dd>Applies an XSLT transformation on the document using the XSLT
@@ -637,21 +729,31 @@ result document of that transformation and stores it in the optional
 <i class="m">outputVar</i>. 
 
 <p>The optional <i class="m">-parameters</i> option sets top level
-&lt;xsl:param&gt; to string values. The <i class="m">parameterList</i> has to be a tcl
+&lt;xsl:param&gt; to string values. The <i class="m">parameterList</i> has to be a Tcl
 list consisting of parameter name and value pairs.</p>
 
 <p>If the option <i class="m">-ignoreUndeclaredParameters</i> is given, then parameter
 names in the <i class="m">parameterList</i> given to the <i class="m">-parameters</i> options that
 are not declared as top-level parameters in the stylesheet are silently
-ignored. Without this option, an error is raised, if the user tries to set a
-top-level parameter, which is not declared in the stylesheet.</p>
+ignored. Without this option, an error is raised if the user tries to set a
+top-level parameter which is not declared in the stylesheet.</p>
+
+<p>The option <i class="m">-maxApplyDepth</i> expects a positive integer as
+argument. By default, the XSLT engine allows XSLT templates to nest up
+to 3000 levels (and raises error if they nest deeper). This limit can
+be set by the <i class="m">-maxApplyDepth</i> option.</p>
 
 <p>The <i class="m">-xsltmessagecmd</i> option sets a callback for xslt:message elements
 in the stylesheet. The actual command consists of the script, given as argument
 to the option, appended with the XML Fragment from instantiating the
 xsl:message element content as string (as if the XPath string() function would
-have been applied to the XML Fragment) and a flag, which indicates, if the
-xsl:message has an attribute "terminate" with the value "yes".</p>
+have been applied to the XML Fragment) and a flag, which indicates whether the
+xsl:message has an attribute "terminate" with the value "yes". If the
+called script returns anything else then TCL_OK then the XSLT
+transformation will be aborted, returning error. If the called script
+returns -code break the error message is empty, otherwise the result
+code is reported. In case of terminated transformation the outputVar,
+if given, is set to the empty string.</p>
 </dd>
       
 
@@ -660,19 +762,34 @@ xsl:message has an attribute "terminate" with the value "yes".</p>
         <dd>Returns the value of the attribute <i class="m">attrName</i>.  Short cut
 for <i class="m">getAttribute</i>.</dd>
       
+
+      
+        <dt>
+<b class="method">jsonType</b> <i class="m">?(OBJECT|ARRAY|NONE)|(STRING|NUMBER|TRUE|FALSE|NULL|NONE)?</i>
+</dt>
+        <dd>Only element and text nodes may have a JSON type and
+        only this types of nodes support the <i class="m">jsonType</i> method;
+        the other node types return error if called with this method.
+        Returns the jsonType of the node. If the optional argument is
+        given, the JSON type of the node is set to the given type and
+        returned. Valid type arguments for element nodes are OBJECT,
+        ARRAY and NONE. Valid type arguments for text nodes are
+        STRING, NUMBER, TRUE, FALSE, NULL and NONE.</dd>
+      
+
     </dl><p>Otherwise, if an unknown method name is given, the command with the same
 name as the given method within the namespace <tt class="l">::dom::domNode</tt> is tried to
 be executed. This allows quick method additions on Tcl level.</p>
 
 
-  <h2><a name="SECTid0x80d2050">SEE ALSO</a></h2><p class="seealso">dom, domDoc</p>
+  <h2><a name="SECTid0x55910268a9b0">SEE ALSO</a></h2><p class="seealso">dom, domDoc</p>
   
-  <h2><a name="SECTid0x80d2270">KEYWORDS</a></h2><p class="keywords">
+  <h2><a name="SECTid0x55910268ad40">KEYWORDS</a></h2><p class="keywords">
 <a class="keyword" href="keyword-index.html#KW-XML">XML</a>, <a class="keyword" href="keyword-index.html#KW-DOM">DOM</a>, <a class="keyword" href="keyword-index.html#KW-document">document</a>, <a class="keyword" href="keyword-index.html#KW-node">node</a>, <a class="keyword" href="keyword-index.html#KW-parsing">parsing</a>
 </p>
   
 </div><hr class="navsep"><div class="navbar" align="center">
-<a class="navaid" href="index.html">Contents</a> · <a class="navaid" href="category-index.html">Index</a> · <a class="navaid" href="keyword-index.html">Keywords</a>
+<a class="navaid" href="index.html">Contents</a> Â· <a class="navaid" href="category-index.html">Index</a> Â· <a class="navaid" href="keyword-index.html">Keywords</a> Â· <a class="navaid" href="http://tdom.org">Repository</a>
 </div>
 </body>
 </html>

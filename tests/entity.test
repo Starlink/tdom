@@ -6,12 +6,12 @@
 #    entity-1.*:  parameter entities, character entities
 #    entity-2.*:  predefined entities
 #    entity-3.*:  -useForeignDTD
-#    entity-4.*:  external parsed entites
+#    entity-4.*:  external parsed entities
 #
 # Copyright (c) 1999-2000 Zveno Pty Ltd.
 # Copyright (c) 2000-2004 Rolf Ade
 #
-# $Id: entity.test,v 1.6 2004/07/28 03:42:24 rolf Exp $
+# $Id$
 
 source [file join [file dir [info script]] loadtdom.tcl]
 
@@ -128,6 +128,11 @@ test entity-3.3 {-useForeignDTD} {
     $parser free
     set ::extrefhandlerCalled
 } {1}
+
+test entity-3.4 {cget -useForeignDTD} {
+    set parser [expat entity-4.4 -useForeignDTD 1]
+    $parser cget -useForeignDTD
+} 1
 
 proc extrefhandler-4 {args} {
     global notexistendpath

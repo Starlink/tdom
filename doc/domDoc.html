@@ -1,19 +1,18 @@
 <html>
 <head>
-<link rel="stylesheet" href="manpage.css"><title>tDOM manual: domDoc</title><meta name="xsl-processor" content="Jochen Loewer (loewerj@hotmail.com), Rolf Ade (rolf@pointsman.de) et. al."><meta name="generator" content="$RCSfile: domDoc.html,v $ $Revision: 1.20 $">
+<link rel="stylesheet" href="manpage.css"><title>tDOM manual: domDoc</title><meta name="xsl-processor" content="Jochen Loewer (loewerj@hotmail.com), Rolf Ade (rolf@pointsman.de) et. al."><meta name="generator" content="$RCSfile: tmml-html.xsl,v $ $Revision: 1.11 $"><meta charset="utf-8">
 </head><body>
 <div class="header">
 <div class="navbar" align="center">
-<a href="#SECTid0x80a9a60">NAME</a> · <a href="#SECTid0x80a7380">SYNOPSIS</a> · <a href="#SECTid0x80967e0">DESCRIPTION </a> · <a href="#SECTid0x80cf590">SEE ALSO</a> · <a href="#SECTid0x80cf7b0">KEYWORDS</a>
+<a href="#SECTid0x561c909884b0">NAME</a> Â· <a href="#SECTid0x561c909c3660">SYNOPSIS</a> Â· <a href="#SECTid0x561c90a93f00">DESCRIPTION </a> Â· <a href="#SECTid0x561c90afb8f0">SEE ALSO</a> Â· <a href="#SECTid0x561c90afbc80">KEYWORDS</a>
 </div><hr class="navsep">
 </div><div class="body">
-  <h2><a name="SECTid0x80a9a60">NAME</a></h2><p class="namesection">
+  <h2><a name="SECTid0x561c909884b0">NAME</a></h2><p class="namesection">
 <b class="names">domDoc - </b><br>Manipulates an instance of a DOM document object</p>
   
-  <h2><a name="SECTid0x80a7380">SYNOPSIS</a></h2><pre class="syntax">
-<b class="cmd">domDocObjCmd</b> <i class="m">method</i> ?<i class="m">arg arg ...</i>?</pre>
+  <h2><a name="SECTid0x561c909c3660">SYNOPSIS</a></h2><pre class="syntax">domDocObjCmd <i class="m">method</i> ?<i class="m">arg arg ...</i>?</pre>
 
-  <h2><a name="SECTid0x80967e0">DESCRIPTION </a></h2><p>This command manipulates one particular instance of a document
+  <h2><a name="SECTid0x561c90a93f00">DESCRIPTION </a></h2><p>This command manipulates one particular instance of a document
 object. <i class="m">method</i> indicates a specific method of the document class. These
 methods should closely conform to the W3C recommendation "Document Object Model
 (Core) Level 1" (<a href="http://www.w3.org/TR/REC-DOM-Level-1/level-one-core.html">http://www.w3.org/TR/REC-DOM-Level-1/level-one-core.html</a>). Look
@@ -48,7 +47,7 @@ matching (glob style) <i class="m">localname</i> and having the given namespace
           <dd>Creates (allocates) a new element node with node name
 <i class="m">tagName</i>, append it to the hidden fragment list in the document
 object and returns the node object.  If <i class="m">objVar</i> is given the new
-node object store in this variable.</dd>
+node object is stored in this variable.</dd>
         
 
         
@@ -58,7 +57,7 @@ node object store in this variable.</dd>
 having <i class="m">uri</i> as the URI and node name <i class="m">tagName</i>, which
 could include the namespace prefix, append it to the hidden fragment list in
 the document object and returns the node object.  If <i class="m">objVar</i> is
-given the new node object store in this variable.</dd>
+given the new node object is stored in this variable.</dd>
         
 
         
@@ -111,54 +110,305 @@ usually a result of a XSLT transformation.</dd>
 
       
         <dt>
-<b class="method">asXML</b> <b class="option">?-indent none/1..8?</b> <b class="option">?-channel channelId?</b> <b class="option">?-escapeNonASCII?</b> <b class="option">?-doctypeDeclaration &lt;boolean&gt;?</b> <b class="option">?-escapeAllQuot?</b>
+<b class="method">asXML</b> <b class="option">?-indent none/tabs/1..8?</b> <b class="option">?-channel channelId?</b> <b class="option">?-escapeNonASCII?</b> <b class="option">?-doctypeDeclaration &lt;boolean&gt;?</b> <b class="option">-xmlDeclaration &lt;boolean&gt;?</b> <b class="option">-encString &lt;string&gt;</b> <b class="option">?-escapeAllQuot?</b> <b class="option">?-indentAttrs?</b> <b class="option">?-nogtescape?</b> <b class="option">?-noEmptyElementTag?</b> <b class="option">?-escapeCR?</b> <b class="option">?-escapeTab?</b>
 </dt>
-        <dd>Returns the DOM tree as an (optional indented) XML
-string or sends the output directly to the given channelId. If the
-option <i class="m">-escapeNonASCII</i> is given, every non 7 bit ASCII
-character in attribute values or element PCDATA content will be
-escaped as character reference in decimal representation. The flag
-<i class="m">-doctypeDeclaration</i> determines, whether there will be a DOCTYPE
-declaration emitted before the first node of the document. The default
-is, to do not. The DOCTYPE name will always be the element name of the
-document element. An external entity declaration of the external
-subset is only emitted, if the document has a system identifier. If
-the option <i class="m">-escapeAllQuot</i> is given, quotation marks will be
-escaped with &amp;quot; even in text content of elements.</dd>
+        <dd>
+<p>Returns the DOM tree as an (optional indented) XML
+        string or sends the output directly to the given
+        channelId.</p>
 
+        <p>The -indent option requires "no", "none", "tabs" or a
+        natural number betwenn 0 and 8, both included, as value. With
+        the values "no" or "none" no additional white space outside of
+        markup will be added to the serialization. I. Otherwise, it's
+        a "pretty-print" serialization, due to inserting white space
+        between end and the next start tag according to the nesting
+        level. The level indentation wide is given with the number. If
+        the value is "tabs", then indentation is done with tabs, one
+        tab per level.</p>
+        
+        <p>If the option <i class="m">-escapeNonASCII</i> is given,
+        every non 7 bit ASCII character in attribute values or element
+        PCDATA content will be escaped as character reference in
+        decimal representation.</p>
+
+        <p>The flag <i class="m">-doctypeDeclaration</i> determines whether
+        there will be a DOCTYPE declaration emitted before the first
+        node of the document. The default is not to emit it. The
+        DOCTYPE name will always be the element name of the document
+        element. An external entity declaration of the external subset
+        is only emitted if the document has a system identifier.</p>
+
+        <p>The flag <i class="m">-xmlDeclaration</i> determines whether there
+        will be an XML Declaration and a newline emitted before
+        anything else. The default is not to emit one. If this flag is
+        given with a true argument then</p>
+
+        <p>
+<i class="m">-encString</i> sets the encoding value in the XML
+        Declaration. Otherwise this option is ignored. Please note
+        that this option just enhances the string representation of the
+        generated XML Declaration with an encoding information string,
+        nothing more. It's up to the user to handle encoding in case
+        of writing to a channel or reparsing.</p>
+            
+        <p>If the option <i class="m">-escapeAllQuot</i> is given,
+        quotation marks will be escaped with &amp;quot; even in text
+        content of elements.</p>
+
+        <p>If the option <i class="m">-indentAttrs</i> is
+        given, then attributes will each be separated with newlines
+        and indented to the same level as the parent node plus the
+        value given as argument to <i class="m">-indentAttrs</i> (0..8).</p>
+
+        <p>If the option <i class="m">-nogtescape</i> is given then the
+        character '&gt;' won't get escaped in attribute values and text
+        content of elements. The default is to escape this
+        character.</p>
+
+        <p>If the option <i class="m">-noEmptyElementTag</i> is given then no
+        empty tag syntax will be used. Instead, if an element has
+        empty content it will be serialized with an element start tag
+        and an immediately following element end tag.</p>
+
+        <p>If the option <i class="m">-escapeCR</i> is given then the character
+        '\r' will be escaped as character reference in attribute
+        values and text content of elements. The default is to not do
+        this.</p>
+
+        <p>If the option <i class="m">-escapeTab</i> is given then the character
+        '\t' will be escaped as character reference in attribute
+        values and text content of elements. The default is to not do
+        this.</p>
+        </dd>
       
 
       
         <dt>
+<b class="method">asCanonicalXML</b> <b class="option">?-channel channelId?</b> <b class="option">?-comments &lt;boolean&gt;?</b>
+</dt>
+        <dd>
+<p>Returns the DOM tree as canonical XML string
+        according to the "<a href="http://www.w3.org/TR/2001/REC-xml-c14n-20010315">Canonical
+        XML Version 1.0 W3C Recommendation 15 March 2001</a>" or
+        sends the output directly to the given channelId.</p>
+
+        <p>If the goal is to get a canonical XML serialization of the
+        XML file from which the DOM tree was parsed there are a few
+        prerequisites. The XML data must be parsed with the
+        <i class="m">-keepEmpties</i> option. If the XML data includes a DTD
+        which defines attribute defaults or external parsed entity
+        references it is necessary to use the expat parser (not the
+        <i class="m">-simple</i> one). For any supported Tcl version lesser then
+        9.0 if the XML data includes characters outside the BMP a Tcl
+        build with TCL_UTF_MAX defined to 6 (and a tDOM build with
+        this Tcl) is necessary.
+        </p>
+
+        <p>If the -channel option is given then the output is send
+        directly to the Tcl channel given as argument. It is the up to
+        the caller to ensure that the channel is correctly
+        fconfigured. If this option is not given then the command
+        returns the serialization as string.</p>
+        
+        <p>If the option <i class="m">-comments</i> is given with a true value
+        then the serialization includes comments according to the
+        rules of the recommendation. If the value is false or this
+        option is omitted then comments are removed from the
+        serialization.</p>
+        </dd>
+      
+      
+      
+        <dt>
 <b class="method">asHTML</b> <b class="option">?-channel
-channelId?</b> <b class="option">?-escapeNonASCII?</b> <b class="option">?-htmlEntities?</b> <b class="option">?-doctypeDeclaration &lt;boolean&gt;?</b>
+channelId?</b> <b class="option">?-escapeNonASCII?</b> <b class="option">?-htmlEntities?</b> <b class="option">?-doctypeDeclaration &lt;boolean&gt;?</b> <b class="option">?-breakLines?</b> <b class="option">?-onlyContents?</b>
 </dt> 
-        <dd>Returns the DOM tree serialized acording to HTML rules (HTML
-elements are recognized regardless of case, without end tags for emtpy HTML
-elements etc.), as string or sends the output directly to the given
-channelId. If the option <i class="m">-escapeNonASCII</i> is given, every non 7 bit ASCII
-character in attribute values or element PCDATA content will be escaped as
-character reference in decimal representation. If the option
-<i class="m">-htmlEntities</i> is given, a character is outputed using a HTML 4.01
-character entity reference, if one is defined for it. The flag
-<i class="m">-doctypeDeclaration</i> determines, whether there will be a DOCTYPE
-declaration emitted before the first node of the document. The default is, to
-do not. The DOCTYPE name will always be the element name of the document
-element without case normalization. An external entity declaration of the
-external subset is only emitted, if the document has a system identifier. The
-doctype declaration will be written from the avaliable informations, without
-check, if this is a known (w3c) HTML version information or if the document
-confirms to the given HTML version.</dd>
+        <dd>
+<p>Returns the DOM tree serialized according to HTML rules
+        (HTML elements are recognized regardless of case, without end
+        tags for empty HTML elements etc.) as string or sends the
+        output directly to the given channelId.</p>
+
+        <p>If the option <i class="m">-escapeNonASCII</i> is given, every non 7
+        bit ASCII character in attribute values or element PCDATA
+        content will be escaped as character reference in decimal
+        representation.</p>
+        
+        <p>If the option <i class="m">-htmlEntities</i> is given, a character or
+        a pair of characters is written using its HTML 5 character
+        entity reference, if it has one. Some HTML 5 character entity
+        references encode the same character or code points. From the
+        possible entity names the shortest is choosen. If there are
+        more than one shortest name and this names differ only in case
+        then the lowercase alternative is choosen. Otherwise frist
+        name in lexical ASCII order is choosen. There is one HTML5
+        entitiy (ThickSpace), which escapes two characters for which
+        the first and the second character have an entity name by
+        itself. If the two characters are to be serialized then the
+        one two-characters entity ThickSpace will be choosen.</p>
+
+        <p>If the option <i class="m">-breakLines</i> is given the serialization
+        outputs "\n&gt;" instead of "&gt;" for the opening tags of
+        elements.</p>
+
+        <p>If the option <i class="m">-onlyContents</i> is given only all child
+        nodes are serialized. This option is ignored by document
+        nodes.</p>
+        
+        <p>If the flag <i class="m">-doctypeDeclaration</i> is given there will
+        be a DOCTYPE declaration emitted before the first node of the
+        document. The default is, to do not. The DOCTYPE name will
+        always be the element name of the document element without
+        case normalization. An external entity declaration of the
+        external subset is only emitted, if the document has a system
+        identifier. The doctype declaration will be written from the
+        available information, without check, if this is a known (w3c)
+        HTML version information or if the document confirms to the
+        given HTML version. All nodes types other than document nodes
+        ignore this option.</p>
+</dd>
       
 
       
         <dt><b class="method">asText</b></dt>
-          <dd>The asText method outputs the result tree by outputting
-the string-value of every text node in the result tree in document
-order without any escaping. In effect, this is what the xslt output method
-"text" (XSLT 1.0 recommendation, section 16.3) does.</dd>
+          <dd>The asText method returns the tree by serializing the
+          string-value of every text node in document order without
+          any escaping. In effect, this is what the xslt output method
+          "text" (XSLT 1.0 recommendation, section 16.3) does.</dd>
       
 
+      
+        <dt>
+<b class="method">asJSON</b> <b class="option">?-indent none/0..8?</b> <b class="option">?-channel channelId?</b>
+</dt>
+          <dd>
+<p>The asJSON method serializes the tree into a valid
+          JSON data string. In general, this may be a lossy
+          serialization. For this serialization all comment, character
+          data sections and processing instruction nodes, all
+          attributes and all XML namespaces are ignored. Only element
+          and text nodes may be reflected in the generated JSON
+          serialization. Appropriate JSON data type information of a
+          node will be respected.</p>
+
+          <p>If an element node has the JSON type OBJECT, then every
+          element node child of this element will be serialized as
+          member of that object, with the node name of the child as
+          the member name and the relevant children of that child as
+          the value. Every other child nodes will be ignored.</p>
+
+          <p>If an element node has the JSON type ARRAY, then the text
+          and element node children of that element node are serialized
+          as the consecutive values of the array. Element node children
+          of an ARRAY element will be container nodes for nested ARRAY
+          or OBJECT values.</p>
+
+          <p>Text nodes with the JSON types TRUE, FALSE or NULL will
+          be serialized to the corresponding JSON token without
+          looking at the value of the text node. A text node without
+          JSON type will always be serialized as a JSON string token.
+          A text node with JSON type NUMBER will be serialized as JSON
+          number token if the text node value is in fact a valid JSON
+          number and as a JSON string if not.</p>
+
+          <p>If an element node doesn't has a JSON type then the
+          serialization of its children is determined by the following
+          rules:</p>
+
+          <p>Only text and element node child are relevant. If the
+          element node to serialize is the member of a JSON object and
+          there is no relevant child node the value of that member
+          will be an empty JSON string. If the only relevant child
+          node of this element node is a text node then the JSON
+          value of that text node will be the value of the object
+          member. If the element has more than one relevant child
+          nodes and the first one is a text node then the relevant
+          children will be serialized as JSON array. If the only
+          relevant child node is an element node or the first relevant
+          child is an element node and the node name of that only or
+          first relevant child isn't equal to the array container node
+          name all element node children will be serialized as the
+          members of a JSON object (while ignoring any intermixed text
+          nodes). If the only or first relevant child is an element
+          node and the node name of this child is equal to the array
+          container element name then all relevant children will be
+          serialized as the values of a JSON array.</p>
+
+          <p>If the element to serialize is a value of a JSON array
+          and the node name of this element isn't equal to the array
+          container node name that element will be seen as a container
+          node for a JSON object and all element node children will be
+          serialized as the members of that array while ignoring any
+          text node children. If the element to serialize is a value of
+          a JSON array and the node name of this element is equal to
+          the array container node name, all relevant children will be
+          serialized as JSON array.</p>
+
+          <p>If the <i class="m">-channel</i> option is given the serialization
+          isn't returned as string but send directly to the channel,
+          given as argument to the option.</p>
+
+          <p>If the <i class="m">-indent</i> option is given and the argument
+          given to this option isn't "none" then the returned JSON
+          string is "pretty-printed". The numeric argument to this
+          option defines the number of spaces for any indentation
+          level. The default is to not emit any additional
+          white space.</p>
+</dd>
+      
+
+      
+        <dt>
+<b class="method">asTclValue</b> <b class="option">?typevariable?</b>
+</dt>
+        <dd>
+<p>In case the DOM tree includes JSON type information
+        this method returns the JSON data as nested Tcl data
+        structure.</p>
+
+        <p>The returned value may be a Tcl dict, a Tcl list or a
+        string. If the optional argument <i class="m">typevariable</i> is given
+        then the variable with that name is set to the value
+        <i class="m">dict</i>, <i class="m">list</i> or <i class="m">string</i> respectively to
+        signal the type of the result.</p>
+
+        <p>A JSON object is returned as Tcl dict, a JSON array is
+        returned as list and JSON strings and numbers as well as the
+        symbolic JSON values null, true and false are returned as
+        string (with the strings null, true and false for the
+        respectively JSON symbol). The value of a member of a JSON
+        object may be also a Tcl dict, or a Tcl list or a string and
+        the elements of a JSON array list may be a Tcl dict or a Tcl
+        list or a string.</p>
+        </dd>
+      
+
+      
+        <dt><b class="method">asTypedList</b></dt>
+        <dd>
+<p>In case the DOM tree includes JSON type information
+        this method returns the JSON data as a nested Tcl list.</p>
+
+        <p>The first element of every of this lists describes the type
+        of the value. The types are: OBJECT, ARRAY, STRING, NUMBER,
+        TRUE, FALSE or NULL.</p>
+
+        <p>If the type is NUMBER or STRING, then the second (and last)
+        element is the value. If the type is NULL, TRUE or FALSE the
+        list does not have any other elements.</p>
+        
+        <p>If the type is OBJECT the second value will be a Tcl list
+        of property name and value pairs, which means the second
+        element could be used as dict. The value will be a Tcl list
+        build by the rules of the <i class="m">asTypedList</i> method.</p>
+
+        <p>If the type is ARRAY the second value will be a Tcl list of
+        the JSON array values, each one build by the rules of the
+        <i class="m">asTypedList</i> method.</p>
+        </dd>
+      
+      
       
         <dt>
 <b class="method">publicId</b> <i class="m">?publicId?</i>
@@ -180,14 +430,15 @@ value.</dd>
       
 
       
-        <dt><b class="method">internalSubset <i class="m">?internalSubset?</i>
-</b></dt>
+        <dt>
+<b class="method">internalSubset</b> <i class="m">?internalSubset?</i>
+</dt>
         <dd>Returns the internal subset of the doctype declaration of the
 document, if there is one, otherwise the empty string. If there is a value
 given to the method, the internal subset of the document is set to this
-value. Note, that none of the parsing methods preserve the internal subset
+value. Note that none of the parsing methods preserve the internal subset
 of a document; a freshly parsed document will always have an empty internal
-subset. Also note, that the method doesen't do any syntactical check on a
+subset. Also note that the method doesn't do any syntactical check on a
 given internal subset.</dd>
       
 
@@ -195,8 +446,8 @@ given internal subset.</dd>
         <dt>
 <b class="method">cdataSectionElements</b> <i class="m">(?URI:?localname|*) ?&lt;boolean&gt;?</i>
 </dt>
-        <dd>This method allows to control, for which element nodes
-the text node childs will be serialized as CDATA sections (this affects only
+        <dd>This method allows one to control for which element nodes
+the text node children will be serialized as CDATA sections (this affects only
 serialization with the asXML method, no text node is altered in any
 way by this method). IF the method is called with an element name as
 first argument and a boolean with value true as second argument, every
@@ -204,16 +455,16 @@ text node child of every element node in the document with the same
 name as the first argument will be serialized as CDATA section. If the
 second argument is a boolean with value false, all text nodes of all
 elements with the same name as the first argument will be serialized
-as usual. Namespaced element names have to given in the form
+as usual. Namespaced element names have to be given in the form
 namespace_URI:localname, not in the otherwise usual prefix:localname
 form. With two arguments called, the method returns the used boolean
 value. If the method is called with only an element name, it will
-return a boolean value, indicating, if the text nodes childs of all
+return a boolean value, indicating that the text node children of all
 elements with that name in the document will be serialized as CDATA
 section elements (return value 1) or not (return value 0). If the
 method is called with only one argument and that argument is an
 asterisk ('*'), then the method returns an unordered list of all
-element names of the document, for which the text node childs will be
+element names of the document, for which the text node children will be
 serialized as CDATA section nodes.</dd>
       
 
@@ -221,26 +472,28 @@ serialized as CDATA section nodes.</dd>
         <dt>
 <b class="method">selectNodesNamespaces</b> <b class="option">?prefixUriList?</b>
 </dt>
-        <dd>This method allows to control a document global prefix
-to namespace URI mapping, which will be used for selectNodes method
-calls (on document as well as on all nodes, which belongs to the
-document), if it is not overwritten by using the -namespaces option of
-the selectNodes method. Any namespace prefix within an xpath
-expression will be first resolved against this list. If the list bind
-the same prefix to different namespaces, then the first binding will
-win. If a prefix could not resolved against the document global prefix
-/ namespaces list, then the namespace definitions in scope of the
-context node will be used to resolve the prefix, as usual. If the
-optional argument <i class="m">prefixUriList</i> is given, then the global prefix /
-namespace list is set to this list and returns it. Without
-the optional argument the method returns the current list. The
-default is the empty list.</dd>
+        <dd>This method gives control to a document global prefix to
+        namespace URI mapping, which will be used for selectNodes
+        method calls (on document as well as on all nodes, which
+        belongs to the document) if it is not overwritten by using the
+        -namespaces option of the selectNodes method. Any namespace
+        prefix within an xpath expression will be first resolved
+        against this list. If the list binds the same prefix to
+        different namespaces, then the first binding will win. If a
+        prefix could not resolved against the document global prefix /
+        namespaces list, then the namespace definitions in scope of
+        the context node will be used to resolve the prefix, as usual.
+        If the optional argument <i class="m">prefixUriList</i> is given, then
+        the global prefix / namespace list is set to this list and
+        returns it. Without the optional argument the method returns
+        the current list. The default is the empty list.</dd>
       
 
       
         <dt>
 <b class="method">xslt</b> <b class="option">?-parameters
 parameterList?</b> <b class="option">?-ignoreUndeclaredParameters?</b>
+<b class="option">?-maxApplyDepth int?</b>
 <b class="option">?-xsltmessagecmd script?</b> <i class="m">stylesheet</i> <i class="m">?outputVar?</i>
 </dt>
         <dd>Applies an XSLT transformation on the whole document of the node
@@ -255,15 +508,25 @@ list consisting of parameter name and value pairs.</p>
 <p>If the option <i class="m">-ignoreUndeclaredParameters</i> is given, then parameter
 names in the <i class="m">parameterList</i> given to the <i class="m">-parameters</i> options that
 are not declared as top-level parameters in the stylesheet are silently
-ignored. Without this option, an error is raised, if the user tries to set a
-top-level parameter, which is not declared in the stylesheet.</p>
+ignored. Without this option, an error is raised if the user tries to set a
+top-level parameter that is not declared in the stylesheet.</p>
+
+<p>The option <i class="m">-maxApplyDepth</i> expects a positiv integer as
+argument. By default, the XSLT engine allows XSLT templates to nest up
+to 3000 levels (and raises error if they nest deeper). This limit can
+be set by the <i class="m">-maxApplyDepth</i> option.</p>
 
 <p>The <i class="m">-xsltmessagecmd</i> option sets a callback for xslt:message elements
 in the stylesheet. The actual command consists of the script, given as argument
 to the option, appended with the XML Fragment from instantiating the
 xsl:message element content as string (as if the XPath string() function would
 have been applied to the XML Fragment) and a flag, which indicates, if the
-xsl:message has an attribute "terminate" with the value "yes".</p>
+xsl:message has an attribute "terminate" with the value "yes". If the
+called script returns anything else then TCL_OK then the XSLT
+transformation will be aborted, returning error. If the called script
+returns -code break, the error message is empty, otherwise the result
+code is reported. In case of terminated transformation, the outputVar,
+if given, is set to the empty string.</p>
 </dd>
       
 
@@ -272,8 +535,8 @@ xsl:message has an attribute "terminate" with the value "yes".</p>
 <b class="method">toXSLTcmd</b> ?<i class="m">objVar</i>?</dt>
      
         <dd>If the DOM tree represents a valid XSLT stylesheet, this method
-transforms the DOM tree into an xslt command, otherwise it returns error. The
-created xsltCmd is returnd and stored in the <i class="m">objVar</i>, if a var name was
+transforms the DOM tree into an XSLT command, otherwise it returns error. The
+created xsltCmd is returned and stored in the <i class="m">objVar</i>, if a var name was
 given. A successful transformation of the DOM tree to an xsltCmd removes the
 domDoc cmd and all nodeCmds of the document. 
 
@@ -290,6 +553,7 @@ domDoc cmd and all nodeCmds of the document.
     <dt>
 <b class="method">transform</b> <b class="option">?-parameters
 parameterList?</b> <b class="option">?-ignoreUndeclaredParameters?</b>
+<b class="option">?-maxApplyDepth int?</b> 
 <b class="option">?-xsltmessagecmd script?</b> <i class="m">domDoc</i> <i class="m">?outputVar?</i>
 </dt>          
 
@@ -305,8 +569,13 @@ list consisting of parameter name and value pairs.</p>
 <p>If the option <i class="m">-ignoreUndeclaredParameters</i> is given, then parameter
 names in the <i class="m">parameterList</i> given to the <i class="m">-parameters</i> options that
 are not declared as top-level parameters in the stylesheet are silently
-ignored. Without this option, an error is raised, if the user tries to set a
+ignored. Without this option, an error is raised if the user tries to set a
 top-level parameter, which is not declared in the stylesheet.</p>
+
+<p>The option <i class="m">-maxApplyDepth</i> expects a positiv integer as
+argument. By default, the XSLT engine allows XSLT templates to nest up
+to 3000 levels (and raises error if they nest deeper). This limit can
+be set by the <i class="m">-maxApplyDepth</i> option.</p>
 
 <p>The <i class="m">-xsltmessagecmd</i> option sets a callback for xslt:message elements
 in the stylesheet. The actual command consists of the script, given as argument
@@ -333,11 +602,11 @@ then the command is processed in the same way as
         <dt>
 <b class="method">normalize</b> <i class="m">?-forXPath?</i>
 </dt>
-        <dd>Puts all Text nodes in the document
+        <dd>Puts all text nodes in the document
 into a "normal" form where only structure (e.g., elements,
 comments, processing instructions and CDATA
-sections) separates Text nodes, i.e., there
-are neither adjacent Text nodes nor empty Text nodes. If the option
+sections) separates text nodes, i.e., there
+are neither adjacent text nodes nor empty text nodes. If the option
 <i class="m">-forXPath</i> is given, all CDATA sections in the nodes are
 converted to text nodes, as a first step before the
 normalization. </dd>
@@ -354,7 +623,7 @@ DOCUMENT_NODE.</dd>
 <b class="method">getElementById</b> <i class="m">id</i>
 </dt>
         <dd>Returns the node having a id attribute with value
-<i class="m">id</i> or the emtpy string, if no node has an id attribute with that value.</dd>
+<i class="m">id</i> or the empty string, if no node has an id attribute with that value.</dd>
       
 
       
@@ -410,7 +679,7 @@ after this operation. It is not physically deleted.</dd>
 <b class="method">insertBefore</b> <i class="m">newChild</i>  <i class="m">refChild</i>
 </dt>
         <dd>Insert <i class="m">newChild</i> before the <i class="m">refChild</i> into the list of
-top level nodes of the document. If <i class="m">refChild</i> is the empty string, insert
+top level nodes of the document. If <i class="m">refChild</i> is the empty string, inserts
 <i class="m">newChild</i> at the end of the top level nodes.</dd>
       
 
@@ -418,7 +687,7 @@ top level nodes of the document. If <i class="m">refChild</i> is the empty strin
         <dt>
 <b class="method">replaceChild</b> <i class="m">newChild</i>  <i class="m">oldChild</i>
 </dt>
-        <dd>Replace <i class="m">oldChild</i> with <i class="m">newChild</i> in the list of
+        <dd>Replaces <i class="m">oldChild</i> with <i class="m">newChild</i> in the list of
 children of that node. The <i class="m">oldChild</i> node will be part of the
 document fragment list after this operation.</dd>
       
@@ -441,7 +710,7 @@ appends this subtree at the end of the current list of top level nodes of the do
 
       
           <dt>
-<b class="method">selectNodes</b> <b class="option">?-namespaces prefixUriList?</b> <b class="option">?-cache &lt;boolean&gt;?</b> <i class="m">xpathQuery</i> <b class="option">?typeVar?</b>
+<b class="method">selectNodes</b> <b class="option">?-namespaces prefixUriList?</b> <b class="option">?-cache &lt;boolean&gt;?</b> <b class="option">?-list?</b> <i class="m">xpathQuery</i> <b class="option">?typeVar?</b>
 </dt>
           <dd>
 <p>Returns the result of applying the XPath query
@@ -452,62 +721,17 @@ of attribute name / value pairs. If <i class="m">typeVar</i> is given
 the result type name is stored into that variable (empty,
 bool, number, string, nodes, attrnodes or mixed).</p>
 
-<p>The argument <i class="m">xpathQuery</i> has to be a valid XPath
-expression. However, there is one exception to that rule. Tcl variable
-names can appear in the XPath statement at any position where it is
-legal according to the rules of the XPath syntax to put an XPath
-variable. The value of the variable is substituted for the variable
-name. Ignoring the syntax rules of XPath the Tcl variable name may be
-any legal Tcl var name: local variables, global variables, array
-entries and so on.</p>
-
-<p>The option <i class="m">-namespaces</i> expects a tcl list with prefix /
-namespace pairs as argument. If this option is not given, then any
-namespace prefix within the xpath expression will be first resolved
-against the list of prefix / namespace pairs set with the
-selectNodesNamespaces method for the document, the node belongs to. If
-this fails, then the namespace definitions in scope of the context
-node will be used to resolve the prefix. If this option is given, any
-namespace prefix within the xpath expression will be first resolved
-against that given list (and ignoring the document global prefix /
-namespace list). If the list bind the same prefix to different
-namespaces, then the first binding will win.  If this fails, then the
-namespace definitions in scope of the context node will be used to
-resolve the prefix, as usual.</p>
-
-<p>If the <i class="m">-cache</i> option is used with a true value, then the
-<i class="m">xpathQuery</i> will be looked up in a document specific cache. If the query
-is found, then the stored pre-compiled query will be used. If the
-query isn't found, it will be pre-compiled and stored in the cache,
-for use in further calls. Please notice, that the <i class="m">xpathQuery</i> as given as
-string is used as key for the cache. This means, that equal XPath
-expressions, which differ only in white space are treated as
-different cache entries. Special care is needed, if the XPath
-expression includes namespace prefixes. During pre-compilation, the
-prefixes will be resolved first to the prefix / namespace pairs of
-the <i class="m">-namespaces</i> option, if given, and to the namespaces
-in scope of the context node at pre-compilation time. If the XPath
-is found in the cache, neither the <i class="m">-namespaces</i> option nor
-the namespaces in scope of the context node will be taken in
-account but the already resolved (stored) namespaces will be used
-for the query.</p>
-
-<p>Examples:</p>
-          <pre class="example">set paragraphNodes [$node selectNodes {chapter[3]//para[@type='warning' or @type='error'} ]
-foreach paragraph $paragraphNodes {
-    lappend  values [$paragraph selectNodes attribute::type]
-}
-
-set doc [dom parse {&lt;doc xmlns="http://www.defaultnamespace.org"&gt;&lt;child/&gt;&lt;/doc&gt;}]
-set root [$doc documentElement]
-set childNodes [$root selectNodes -namespaces {default http://www.defaultnamespace.org} default:child]</pre>
-
+          <p>See the documentation of the of the
+          <b class="command">domNode</b> command method
+          <b class="method">selectNodes</b> for a detailed description of
+          the arguments.</p>
           </dd>
       
 
       
-        <dt><b class="method">baseURI <i class="m">?URI?</i>
-</b></dt>
+        <dt>
+<b class="method">baseURI</b> <i class="m">?URI?</i>
+</dt>
         <dd>Returns the present baseURI of the document. If the optional 
 argument URI is given, sets the base URI of the document to the given URI.</dd>
       
@@ -544,19 +768,19 @@ empty string.</dd>
       
 
   </dl><p>Otherwise, if an unknown method name is given, the command with the
-same name as the given metho within the namespace <tt class="samp">::dom::domDoc</tt> is
+same name as the given method within the namespace <tt class="samp">::dom::domDoc</tt> is
 tried to be executed. This allows quick method additions on Tcl level.</p><p>Newly created nodes are appended to a hidden fragment list. If they
-are not moved into the tree they are automaticaly deleted, when the whole
+are not moved into the tree they are automatically deleted as soon as the whole
 document gets deleted.</p>
 
-    <h2><a name="SECTid0x80cf590">SEE ALSO</a></h2><p class="seealso">dom, domNode</p>
+    <h2><a name="SECTid0x561c90afb8f0">SEE ALSO</a></h2><p class="seealso">dom, domNode</p>
 
-    <h2><a name="SECTid0x80cf7b0">KEYWORDS</a></h2><p class="keywords">
+    <h2><a name="SECTid0x561c90afbc80">KEYWORDS</a></h2><p class="keywords">
 <a class="keyword" href="keyword-index.html#KW-DOMnodecreation">DOM node creation</a>, <a class="keyword" href="keyword-index.html#KW-documentelement">document element</a>
 </p>
 
 </div><hr class="navsep"><div class="navbar" align="center">
-<a class="navaid" href="index.html">Contents</a> · <a class="navaid" href="category-index.html">Index</a> · <a class="navaid" href="keyword-index.html">Keywords</a>
+<a class="navaid" href="index.html">Contents</a> Â· <a class="navaid" href="category-index.html">Index</a> Â· <a class="navaid" href="keyword-index.html">Keywords</a> Â· <a class="navaid" href="http://tdom.org">Repository</a>
 </div>
 </body>
 </html>

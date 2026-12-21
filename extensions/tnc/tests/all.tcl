@@ -6,7 +6,7 @@
 # Copyright (c) 1998-1999 by Scriptics Corporation.
 # All rights reserved.
 #
-# RCS: @(#) $Id: all.tcl,v 1.1 2003/02/22 21:19:59 rolf Exp $
+# RCS: @(#) $Id$
 # 
 
 source [file join [file dir [info script]] loadtnc.tcl]

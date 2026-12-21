@@ -2,8 +2,11 @@
 <!ENTITY dom SYSTEM "dom.xml">
 <!ENTITY domDoc SYSTEM "domDoc.xml">
 <!ENTITY domNode SYSTEM "domNode.xml">
+<!ENTITY xpathFunc SYSTEM "xpathFunc.xml">
 <!ENTITY expat SYSTEM "expat.xml">
 <!ENTITY expatapi SYSTEM "expatapi.xml">
+<!ENTITY pullparser SYSTEM "pullparser.xml">
+<!ENTITY schema SYSTEM "schema.xml">
 <!ENTITY tdomcmd SYSTEM "tdomcmd.xml">
 <!ENTITY tnc SYSTEM "tnc.xml">
 ]>
@@ -16,9 +19,15 @@
 
 &domNode;
 
+&xpathFunc;
+
 &expat;
 
 &expatapi;
+
+&pullparser;
+
+&schema;
 
 &tdomcmd;
 

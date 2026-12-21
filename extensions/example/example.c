@@ -1,16 +1,8 @@
 
-#include <tcl.h>
+#include <tdom.h>
 #include <string.h>
-#include <expat.h>
-#include <tclexpat.h>
 
-/*
- * Beginning with 8.4, Tcl API is CONST'ified
- */
-#if (TCL_MAJOR_VERSION == 8) && (TCL_MINOR_VERSION <= 3)
-# define CONST84
-#endif
-
+extern char *Tdom_InitStubs (Tcl_Interp *interp, char *version, int exact);
 
 typedef struct simpleCounter 
 {
@@ -133,15 +125,14 @@ TclExampleObjCmd(dummy, interp, objc, objv)
      ClientData dummy;
      Tcl_Interp *interp;
      int objc;
-     Tcl_Obj *CONST objv[];
+     Tcl_Obj *const objv[];
 {
-    char          *method;
     CHandlerSet   *handlerSet;
     int            methodIndex, result;
     simpleCounter *counter;
     
 
-    static CONST84 char *exampleMethods[] = {
+    static char *exampleMethods[] = {
         "enable", "getresult", "remove",
         NULL
     };
@@ -159,7 +150,6 @@ TclExampleObjCmd(dummy, interp, objc, objv)
         return TCL_ERROR;
     }
 
-    method = Tcl_GetStringFromObj (objv[2], NULL);
     if (Tcl_GetIndexFromObj (interp, objv[2], exampleMethods, "method", 0,
                              &methodIndex) != TCL_OK)
     {
@@ -235,8 +225,19 @@ int
 Example_Init (interp)
     Tcl_Interp *interp;
 {
-    Tcl_PkgRequire (interp, "expat", "2.0", 0);
+#ifdef USE_TCL_STUBS
+    if (Tcl_InitStubs(interp, "8", 0) == NULL) {
+        return TCL_ERROR;
+    }
+#endif
+#ifdef USE_TDOM_STUBS
+    if (Tdom_InitStubs(interp, "0.8", 0) == NULL) {
+        return TCL_ERROR;
+    }
+#endif
+    Tcl_PkgRequire (interp, "tdom", "0.8.0", 0);
     Tcl_CreateObjCommand (interp, "example", TclExampleObjCmd, NULL, NULL );
     Tcl_PkgProvide (interp, "example", "1.0");
+    return TCL_OK;
 }
 

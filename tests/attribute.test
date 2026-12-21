@@ -6,7 +6,7 @@
 #
 # Copyright (c) 1998-2000 Zveno Pty Ltd.
 #
-# $Id: attribute.test,v 1.6 2003/12/14 18:45:11 rolf Exp $
+# $Id$
 
 source [file join [file dir [info script]] loadtdom.tcl]
 

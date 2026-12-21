@@ -25,7 +25,7 @@
  * all claims, expenses, losses, damages and costs any user may incur
  * as a result of using, copying or modifying the software.
  *
- * 2001-2007  Rolf Ade          All changes and enhancements.
+ * 2001-2024  Rolf Ade          All changes and enhancements.
  *
  */
 
@@ -39,19 +39,22 @@
 #include <dom.h>
 #include <tclexpat.h>
 #include <fcntl.h>
+#include <schema.h>
 
 #ifdef _MSC_VER
 #include <io.h>
+#else
+#include <unistd.h>
 #endif
 
-#include <unistd.h>
-
 /* Used internal als status, like TCL_OK, TCL_ERROR etc.  As a
-   consequent, application specific error codes must be at least
+   consequence, application specific error codes must be at least
    greater than 5 */
 #define ERROR_IN_EXTREFHANDLER 5
 
-#define READ_SIZE (1024*8)
+#ifndef TDOM_EXPAT_READ_SIZE
+# define TDOM_EXPAT_READ_SIZE (1024*8)
+#endif
 #ifndef O_BINARY
 #ifdef _O_BINARY
 #define O_BINARY _O_BINARY
@@ -69,7 +72,7 @@
 #define SetResult(interp,str) \
                      (Tcl_SetStringObj (Tcl_GetObjResult (interp), (str), -1))
 #define SetIntResult(interp,i) \
-                     (Tcl_SetIntObj (Tcl_GetObjResult (interp), (i) ))
+                     (Tcl_SetDomLengthObj (Tcl_GetObjResult (interp), (i) ))
 #define AppendResult(interp,str) \
                      (Tcl_AppendToObj (Tcl_GetObjResult (interp), (str), -1))
 #define CheckArgs(min,max,n,msg) \
@@ -84,6 +87,8 @@
                          expat->firstTclHandlerSet = activeTclHandlerSet; \
                          activeTclHandlerSet->nextHandlerSet = tmpTclHandlerSet; \
                       }
+#define SetResult3(str1,str2,str3) Tcl_ResetResult(interp);     \
+                     Tcl_AppendResult(interp, (str1), (str2), (str3), NULL)
 
 /*----------------------------------------------------------------------------
 |   typedefs
@@ -95,8 +100,6 @@ typedef enum {
     EXPAT_INPUT_CHANNEL,
     EXPAT_INPUT_FILENAME
 } TclExpat_InputType;
-
-
 
 /*----------------------------------------------------------------------------
 |   local globals
@@ -111,99 +114,101 @@ TDomThreaded(static Tcl_Mutex counterMutex;) /* Protect the counter (zv) */
 |   Prototypes for procedures defined later in this file:
 |
 \---------------------------------------------------------------------------*/
-int             TclExpatObjCmd _ANSI_ARGS_((ClientData dummy,
-                    Tcl_Interp *interp, int objc, Tcl_Obj *CONST objv[]));
-static int      TclExpatInstanceCmd _ANSI_ARGS_((ClientData dummy,
-                    Tcl_Interp *interp, int objc, struct Tcl_Obj *CONST objv[]));
-static void     TclExpatDeleteCmd _ANSI_ARGS_((ClientData clientData));
+int             TclExpatObjCmd (ClientData dummy,
+                    Tcl_Interp *interp, int objc, Tcl_Obj *const objv[]);
+static int      TclExpatInstanceCmd (ClientData dummy,
+                    Tcl_Interp *interp, int objc, struct Tcl_Obj *const objv[]);
+static void     TclExpatDeleteCmd (ClientData clientData);
 
-static Tcl_Obj* FindUniqueCmdName _ANSI_ARGS_((Tcl_Interp *interp));
-static int      TclExpatCheckWhiteData _ANSI_ARGS_((char *pc, int len));
+static Tcl_Obj* FindUniqueCmdName (Tcl_Interp *interp);
+static int      TclExpatCheckWhiteData (char *pc, domLength len);
 
-static int      TclExpatInitializeParser _ANSI_ARGS_((Tcl_Interp *interp,
-                    TclGenExpatInfo *expat, int resetOptions ));
-static void     TclExpatFreeParser  _ANSI_ARGS_((TclGenExpatInfo *expat));
-static int      TclExpatParse _ANSI_ARGS_((Tcl_Interp *interp,
-                    TclGenExpatInfo *expat, char *data, int len,
-                                     TclExpat_InputType type));
-static int      TclExpatConfigure _ANSI_ARGS_((Tcl_Interp *interp,
-                    TclGenExpatInfo *expat, int objc, Tcl_Obj *CONST objv[]));
-static int      TclExpatCget _ANSI_ARGS_((Tcl_Interp *interp,
-                    TclGenExpatInfo *expat, int objc, Tcl_Obj *CONST objv[]));
+static int      TclExpatInitializeParser (Tcl_Interp *interp,
+                    TclGenExpatInfo *expat, int resetOptions );
+static void     TclExpatFreeParser  (TclGenExpatInfo *expat);
+static int      TclExpatParse (Tcl_Interp *interp,
+                    TclGenExpatInfo *expat, char *data, domLength len,
+                               TclExpat_InputType type);
+static int      TclExpatConfigure (Tcl_Interp *interp,
+                    TclGenExpatInfo *expat, int objc, Tcl_Obj *const objv[]);
+static int      TclExpatCget (Tcl_Interp *interp,
+                    TclGenExpatInfo *expat, int objc, Tcl_Obj *const objv[]);
 
-static int	TclExpatGet _ANSI_ARGS_((Tcl_Interp *interp,
-		    TclGenExpatInfo *expat, int objc, Tcl_Obj *CONST objv[]));
-static void	TclExpatDispatchPCDATA _ANSI_ARGS_((TclGenExpatInfo *expat));
-static void TclGenExpatElementStartHandler _ANSI_ARGS_((void *userdata,
-                                                        const XML_Char *name,
-                                                        const XML_Char **atts));
-static void TclGenExpatElementEndHandler _ANSI_ARGS_((void *userData,
-                                                      const XML_Char *name));
-static void TclGenExpatCharacterDataHandler _ANSI_ARGS_((void *userData,
-                                                         const XML_Char *s,
-                                                         int len));
+static int	TclExpatGet (Tcl_Interp *interp,
+		    TclGenExpatInfo *expat, int objc, Tcl_Obj *const objv[]);
+static void	TclExpatDispatchPCDATA (TclGenExpatInfo *expat);
+static void TclGenExpatElementStartHandler (void *userdata,
+                                            const XML_Char *name,
+                                            const XML_Char **atts);
+static void TclGenExpatElementEndHandler (void *userData,
+                                          const XML_Char *name);
+static void TclGenExpatCharacterDataHandler (void *userData,
+                                             const XML_Char *s,
+                                             int len);
 
-static void 	TclGenExpatProcessingInstructionHandler _ANSI_ARGS_((
+static void 	TclGenExpatProcessingInstructionHandler (
 	    	    void *userData, const XML_Char *target,
-	    	    const XML_Char *data));
-static int 	TclGenExpatExternalEntityRefHandler _ANSI_ARGS_((
+	    	    const XML_Char *data);
+static int 	TclGenExpatExternalEntityRefHandler (
 	    	    XML_Parser parser, const XML_Char *openEntityNames,
 	    	    const XML_Char *base, const XML_Char *systemId,
-	    	    const XML_Char *publicId));
-static void 	TclGenExpatDefaultHandler _ANSI_ARGS_ ((void *userData,
-	    	    const XML_Char *s, int len));
-static void 	TclGenExpatNotationDeclHandler _ANSI_ARGS_ ((void *userData,
+	    	    const XML_Char *publicId);
+static void 	TclGenExpatDefaultHandler (void *userData,
+	    	    const XML_Char *s, int len);
+static void 	TclGenExpatNotationDeclHandler (void *userData,
 		    const XML_Char *notationName, const XML_Char *base,
-		    const XML_Char *systemId, const XML_Char *publicId));
-static int	TclGenExpatUnknownEncodingHandler _ANSI_ARGS_ ((
+		    const XML_Char *systemId, const XML_Char *publicId);
+static int	TclGenExpatUnknownEncodingHandler (
 		    void *encodingHandlerData, const XML_Char *name,
-		    XML_Encoding *info));
+		    XML_Encoding *info);
 
-static void  TclGenExpatStartNamespaceDeclHandler _ANSI_ARGS_((void *userdata,
-                                                               const XML_Char *prefix,
-                                                               const XML_Char *uri));
-static void  TclGenExpatEndNamespaceDeclHandler _ANSI_ARGS_((void *userData,
-                                                          const XML_Char *prefix));
+static void  TclGenExpatStartNamespaceDeclHandler (void *userdata,
+                                                   const XML_Char *prefix,
+						   const XML_Char *uri);
+static void  TclGenExpatEndNamespaceDeclHandler (void *userData,
+						 const XML_Char *prefix);
 
 
 /* Following added by ericm@scriptics, 1999.6.25 */
 /* Prototype definition for the TclExpat comment handler */
-static void 	TclGenExpatCommentHandler _ANSI_ARGS_ ((void *userData,
-						     const XML_Char *data));
+static void 	TclGenExpatCommentHandler (void *userData,
+					   const XML_Char *data);
 /* Prototype for TclExpat Not Standalone Handler */
-static int 	TclGenExpatNotStandaloneHandler _ANSI_ARGS_ ((void *userData));
+static int 	TclGenExpatNotStandaloneHandler (void *userData);
 
 /* Prototype for TclExpat {Start|End}CdataSectionHandler */
-static void 	TclGenExpatStartCdataSectionHandler _ANSI_ARGS_((void *userData));
-static void 	TclGenExpatEndCdataSectionHandler _ANSI_ARGS_((void *userData));
+static void 	TclGenExpatStartCdataSectionHandler (void *userData);
+static void 	TclGenExpatEndCdataSectionHandler (void *userData);
 
 /* Added by ericm@scriptics.com, 1999.09.13 */
 /* Prototype for TclExpat (Element|Attlist) Declaration Handlers */
-static void     TclGenExpatElementDeclHandler _ANSI_ARGS_((void *userData,
-                    const XML_Char *name, XML_Content *model));
-static void     TclGenExpatAttlistDeclHandler _ANSI_ARGS_((void *userData,
+static void     TclGenExpatElementDeclHandler (void *userData,
+                    const XML_Char *name, XML_Content *model);
+static void     TclGenExpatAttlistDeclHandler (void *userData,
                     const XML_Char *elname, const XML_Char *name,
                     const XML_Char *type, const XML_Char *dflt,
-                    int isrequired));
+                    int isrequired);
 /* Prototypes for the TclExpat Doctype Decl handlers */
-static void     TclGenExpatStartDoctypeDeclHandler _ANSI_ARGS_((void *userData,
-                    const XML_Char *doctypeName, const XML_Char *sysid,
-                    const XML_Char *pubid, int has_internal_subset));
-static void     TclGenExpatEndDoctypeDeclHandler _ANSI_ARGS_((void *userData));
-static void     TclGenExpatXmlDeclHandler _ANSI_ARGS_((void *userData,
-                                                       const XML_Char *version,
-                                                       const XML_Char *encoding,
-                                                       int standalone));
-static void     TclGenExpatEntityDeclHandler _ANSI_ARGS_((void *userData,
-                                                          const XML_Char *entityname,
-                                                          int is_param,
-                                                          const XML_Char *value,
-                                                          int length,
-                                                          CONST XML_Char *base,
-                                                          CONST XML_Char *systemId,
-                                                          CONST XML_Char *publicId,
-                                                          CONST XML_Char *notationName));
-
+static void     TclGenExpatStartDoctypeDeclHandler (
+    void *userData,
+    const XML_Char *doctypeName,
+    const XML_Char *sysid,
+    const XML_Char *pubid,
+    int has_internal_subset);
+static void     TclGenExpatEndDoctypeDeclHandler (void *userData);
+static void     TclGenExpatXmlDeclHandler (void *userData,
+                                           const XML_Char *version,
+                                           const XML_Char *encoding,
+					   int standalone);
+static void     TclGenExpatEntityDeclHandler (void *userData,
+                                              const XML_Char *entityname,
+                                              int is_param,
+                                              const XML_Char *value,
+                                              int length,
+                                              const XML_Char *base,
+                                              const XML_Char *systemId,
+                                              const XML_Char *publicId,
+					      const XML_Char *notationName);
 
 /*
  *----------------------------------------------------------------------------
@@ -223,9 +228,9 @@ static void     TclGenExpatEntityDeclHandler _ANSI_ARGS_((void *userData,
  */
 
 static TclHandlerSet*
-CreateTclHandlerSet (name)
-    char *name;
-{
+CreateTclHandlerSet (
+    char *name
+) {
     TclHandlerSet *handlerSet;
 
     handlerSet = (TclHandlerSet*) MALLOC (sizeof (TclHandlerSet)); \
@@ -234,6 +239,7 @@ CreateTclHandlerSet (name)
     handlerSet->status                    = TCL_OK;
     handlerSet->continueCount             = 0;
     handlerSet->nextHandlerSet            = NULL;
+    handlerSet->fastCall                  = 0;
 
     handlerSet->elementstartcommand      = NULL;
     handlerSet->elementendcommand        = NULL;
@@ -276,9 +282,9 @@ CreateTclHandlerSet (name)
  */
 
 CHandlerSet*
-CHandlerSetCreate (name)
-    char *name;
-{
+CHandlerSetCreate (
+    char *name
+) {
     CHandlerSet *handlerSet;
 
     handlerSet = (CHandlerSet *) MALLOC (sizeof (CHandlerSet));
@@ -333,16 +339,13 @@ CHandlerSetCreate (name)
  */
 
 int
-TclExpatObjCmd(dummy, interp, objc, objv)
-     ClientData dummy;
-     Tcl_Interp *interp;
-     int objc;
-     Tcl_Obj *CONST objv[];
-{
+TclExpatObjCmd(
+    ClientData UNUSED(dummy),
+    Tcl_Interp *interp,
+    int objc,
+    Tcl_Obj *const objv[]
+) {
   TclGenExpatInfo *genexpat;
-  int ns_mode = 0;
-  char *nsoption;
-
 
   /*
    * Create the data structures for this parser.
@@ -374,21 +377,22 @@ TclExpatObjCmd(dummy, interp, objc, objv)
   }
 
   genexpat->paramentityparsing = XML_PARAM_ENTITY_PARSING_NEVER;
-  
-  if (objc > 1) {
-      nsoption = Tcl_GetString(objv[1]);
-      if (strcmp(nsoption,"-namespace")==0) {
-          ns_mode = 1;
-          objv++;
-          objc--;
+  genexpat->nsSeparator = ':';
+  genexpat->maximumAmplification = 0.0;
+  genexpat->activationThreshold = 0;
+
+  if (objc > 0) {
+      /*
+       * Handle configuration options
+       */
+      if (TclExpatConfigure(interp, genexpat, objc - 1, objv + 1) != TCL_OK) {
+          TclExpatDeleteCmd (genexpat);
+          return TCL_ERROR;
       }
   }
-  genexpat->ns_mode = ns_mode;
-  genexpat->nsSeparator = ':';
-
   if (TclExpatInitializeParser(interp, genexpat, 0) != TCL_OK) {
-    FREE( (char*) genexpat);
-    return TCL_ERROR;
+      TclExpatDeleteCmd (genexpat);
+      return TCL_ERROR;
   }
 
   /*
@@ -398,16 +402,6 @@ TclExpatObjCmd(dummy, interp, objc, objv)
   Tcl_CreateObjCommand(interp, Tcl_GetString(genexpat->name),
                                TclExpatInstanceCmd, (ClientData) genexpat,
                                TclExpatDeleteCmd);
-  /*
-   * Handle configuration options
-   */
-
-  if (objc > 1) {
-      if (TclExpatConfigure(interp, genexpat, objc - 1, objv + 1) != TCL_OK) {
-          return TCL_ERROR;
-      }
-  }
-
   Tcl_SetObjResult(interp, genexpat->name);
 
   return TCL_OK;
@@ -431,9 +425,9 @@ TclExpatObjCmd(dummy, interp, objc, objv)
  */
 
 static Tcl_Obj *
-FindUniqueCmdName(interp)
-     Tcl_Interp *interp;
-{
+FindUniqueCmdName(
+    Tcl_Interp *interp
+) {
   Tcl_Obj *name;
   Tcl_CmdInfo info;
   char s[20];
@@ -458,7 +452,7 @@ FindUniqueCmdName(interp)
  * TclExpatInitializeParser --
  *
  *	Create or re-initializes (if it already exists) the expat
- *	parser and initialise (some of) the TclExpatInfo structure.
+ *	parser and initialize (some of) the TclExpatInfo structure.
  *
  *	Note that callback commands are not affected by this routine,
  *	to allow a reset to leave these intact.
@@ -474,11 +468,11 @@ FindUniqueCmdName(interp)
  */
 
 static int
-TclExpatInitializeParser(interp, expat, resetOptions)
-     Tcl_Interp      *interp;
-     TclGenExpatInfo *expat;
-     int              resetOptions;
-{
+TclExpatInitializeParser(
+    Tcl_Interp      *interp,
+    TclGenExpatInfo *expat,
+    int              resetOptions
+) {
     CHandlerSet *activeCHandlerSet;
     ExpatElemContent *eContent, *eContentSave;
 
@@ -506,6 +500,28 @@ TclExpatInitializeParser(interp, expat, resetOptions)
                 return TCL_ERROR;
             }
         }
+#if defined(XML_DTD) && (XML_MAJOR_VERSION == 2) && (XML_MINOR_VERSION >= 4)
+        if (expat->maximumAmplification >= 1.0f) {
+            if (XML_SetBillionLaughsAttackProtectionMaximumAmplification (
+                    expat->parser, expat->maximumAmplification) == XML_FALSE) {
+                XML_ParserFree(expat->parser);
+                Tcl_SetResult(interp, "The option \""
+                              "-billionLaughsAttackProtectionMaximumAmplification"
+                              "\" requires a float >= 1.0 as argument.", NULL);
+                return TCL_ERROR;
+            }
+        }
+        if (expat->activationThreshold > 0) {
+            if (XML_SetBillionLaughsAttackProtectionActivationThreshold (
+                    expat->parser, expat->activationThreshold) == XML_FALSE) {
+                XML_ParserFree(expat->parser);
+                Tcl_SetResult(interp, "The \""
+                              "-billionLaughsAttackProtectionActivationThreshold"
+                              "\" requires a long > 0 as argument.", NULL);
+                return TCL_ERROR;
+            }
+        }
+#endif
     }
     
     expat->status                 = TCL_OK;
@@ -527,6 +543,11 @@ TclExpatInitializeParser(interp, expat, resetOptions)
     expat->eContents              = NULL;
     expat->finished               = 0;
     expat->parsingState           = 0;
+#ifndef TDOM_NO_SCHEMA
+    if (expat->sdata) {
+        tDOM_schemaReset (expat->sdata);
+    }
+#endif
 
     if (resetOptions) {
         expat->final              = 1;
@@ -545,60 +566,52 @@ TclExpatInitializeParser(interp, expat, resetOptions)
         Tcl_DecrRefCount (expat->baseURI);
         expat->baseURI = NULL;
     }
+    XML_SetParamEntityParsing(expat->parser,
+                              expat->paramentityparsing);
+    XML_UseForeignDTD (expat->parser, (unsigned char)expat->useForeignDTD);
     
     /*
      * Set handlers for the parser to routines in this module.
      */
 
     XML_SetElementHandler(expat->parser,
-                          (XML_StartElementHandler) TclGenExpatElementStartHandler,
-                          (XML_EndElementHandler) TclGenExpatElementEndHandler);
+                          TclGenExpatElementStartHandler,
+                          TclGenExpatElementEndHandler);
     XML_SetNamespaceDeclHandler(expat->parser,
-                                (XML_StartNamespaceDeclHandler) TclGenExpatStartNamespaceDeclHandler,
-                                (XML_EndNamespaceDeclHandler) TclGenExpatEndNamespaceDeclHandler);
+                                TclGenExpatStartNamespaceDeclHandler,
+                                TclGenExpatEndNamespaceDeclHandler);
     XML_SetCharacterDataHandler(expat->parser,
-                                (XML_CharacterDataHandler) TclGenExpatCharacterDataHandler);
+                                TclGenExpatCharacterDataHandler);
     XML_SetProcessingInstructionHandler(expat->parser,
-                                        (XML_ProcessingInstructionHandler) TclGenExpatProcessingInstructionHandler);
-    XML_SetDefaultHandlerExpand(expat->parser,
-                                (XML_DefaultHandler) TclGenExpatDefaultHandler);
-    
+                                        TclGenExpatProcessingInstructionHandler);
+    XML_SetDefaultHandlerExpand(expat->parser, TclGenExpatDefaultHandler);
     XML_SetNotationDeclHandler(expat->parser,
-                               (XML_NotationDeclHandler) TclGenExpatNotationDeclHandler);
+                               TclGenExpatNotationDeclHandler);
     XML_SetExternalEntityRefHandler(expat->parser,
-                                    (XML_ExternalEntityRefHandler) TclGenExpatExternalEntityRefHandler);
+                                    TclGenExpatExternalEntityRefHandler);
     XML_SetUnknownEncodingHandler(expat->parser,
-                                  (XML_UnknownEncodingHandler) TclGenExpatUnknownEncodingHandler,
+                                  TclGenExpatUnknownEncodingHandler,
                                   (void *) expat);
-    
-    
     XML_SetCommentHandler(expat->parser, TclGenExpatCommentHandler);
-    
-    XML_SetNotStandaloneHandler(expat->parser, TclGenExpatNotStandaloneHandler);
-    
-    XML_SetCdataSectionHandler(expat->parser, TclGenExpatStartCdataSectionHandler,
+    XML_SetNotStandaloneHandler(expat->parser, 
+                                TclGenExpatNotStandaloneHandler);
+    XML_SetCdataSectionHandler(expat->parser, 
+                               TclGenExpatStartCdataSectionHandler,
                                TclGenExpatEndCdataSectionHandler);
-    
     XML_SetElementDeclHandler(expat->parser, TclGenExpatElementDeclHandler);
-    
     XML_SetAttlistDeclHandler(expat->parser, TclGenExpatAttlistDeclHandler);
-    
     XML_SetDoctypeDeclHandler(expat->parser,
                               TclGenExpatStartDoctypeDeclHandler,
                               TclGenExpatEndDoctypeDeclHandler);
-    
     XML_SetXmlDeclHandler (expat->parser, TclGenExpatXmlDeclHandler);
-    
     XML_SetEntityDeclHandler (expat->parser,
                               TclGenExpatEntityDeclHandler);
     if (expat->noexpand) {
-        XML_SetDefaultHandlerExpand(expat->parser, NULL);
         XML_SetDefaultHandler(expat->parser,
-                              (XML_DefaultHandler) TclGenExpatDefaultHandler);
+                              TclGenExpatDefaultHandler);
     } else {
-        XML_SetDefaultHandler(expat->parser, NULL);
         XML_SetDefaultHandlerExpand(expat->parser,
-                              (XML_DefaultHandler) TclGenExpatDefaultHandler);
+                                    TclGenExpatDefaultHandler);
     }
     
     XML_SetUserData(expat->parser, (void *) expat);
@@ -625,9 +638,9 @@ TclExpatInitializeParser(interp, expat, resetOptions)
  */
 
 static void
-TclExpatFreeParser(expat)
-     TclGenExpatInfo *expat;
-{
+TclExpatFreeParser(
+    TclGenExpatInfo *expat
+) {
   ExpatElemContent *eContent, *eContentSave;
 
   eContent = expat->eContents;
@@ -646,6 +659,50 @@ TclExpatFreeParser(expat)
 /*
  *----------------------------------------------------------------------------
  *
+ * CurrentmarkupCommand --
+ *
+ *	Set as defaultHandler prior to XML_Currentmarkup() call.
+ *
+ * Results:
+ *	None.
+ *
+ * Side effects:
+ *	Stores the markup context in expat->currentmarkup.
+ *
+ *----------------------------------------------------------------------------
+ */
+static void
+CurrentmarkupCommand (
+    void *userData,
+    const char *s,
+    int len
+) {
+    TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
+
+    if (expat->status != TCL_OK) {
+        return;
+    }
+  
+    if (expat->cdata) {
+        /* TclGenExpatCharacterDataHandler() was called and
+         * initialized expat->cdata, but expat->cdata isn't reset by
+         * TclExpatDispatchPCDATA(), so we're called from
+         * -characterdatacommand and return the empty string by
+         * definition. */
+        expat->currentmarkup = NULL;
+        expat->currentmarkuplen = 0;
+        return;
+    }
+    expat->currentmarkup = s;
+    expat->currentmarkuplen = len;
+    return;
+}
+
+
+
+/*
+ *----------------------------------------------------------------------------
+ *
  * TclExpatInstanceCmd --
  *
  *	Implements instance command for expat class objects.
@@ -660,23 +717,29 @@ TclExpatFreeParser(expat)
  */
 
 static int
-TclExpatInstanceCmd (clientData, interp, objc, objv)
-     ClientData clientData;
-     Tcl_Interp *interp;
-     int objc;
-     Tcl_Obj *CONST objv[];
-{
+TclExpatInstanceCmd (
+    ClientData clientData,
+    Tcl_Interp *interp,
+    int objc,
+    Tcl_Obj *const objv[]
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) clientData;
   char *data;
-  int len = 0, optionIndex, result = TCL_OK;
-
-  static CONST84 char *options[] = {
-      "configure", "cget", "free", "get",
-      "parse", "parsechannel", "parsefile", "reset", NULL
+  int optionIndex, result = TCL_OK;
+  domLength len = 0;
+#ifndef TDOM_NO_SCHEMA
+  int resetsdata = 0;
+#endif
+  
+  static const char *options[] = {
+      "configure", "cget", "currentmarkup", "free", "get",
+      "parse", "parsechannel", "parsefile", "reset", "delete",
+      NULL
   };
   enum options {
-      EXPAT_CONFIGURE, EXPAT_CGET, EXPAT_FREE, EXPAT_GET,
-      EXPAT_PARSE, EXPAT_PARSECHANNEL, EXPAT_PARSEFILE, EXPAT_RESET
+      EXPAT_CONFIGURE, EXPAT_CGET, EXPAT_CURRENTMARKUP, EXPAT_FREE, EXPAT_GET,
+      EXPAT_PARSE, EXPAT_PARSECHANNEL, EXPAT_PARSEFILE, EXPAT_RESET,
+      EXPAT_DELETE
   };
 
 
@@ -709,15 +772,52 @@ TclExpatInstanceCmd (clientData, interp, objc, objv)
         result = TclExpatCget(interp, expat, objc - 2, objv + 2);
         break;
 
+    case EXPAT_CURRENTMARKUP:
+
+        CheckArgs (2,2,1, "");
+        if (expat->parsingState < 2) {
+            Tcl_ResetResult(expat->interp);
+            break;
+        }
+        
+        XML_SetDefaultHandlerExpand(expat->parser,
+                                    CurrentmarkupCommand);
+        XML_DefaultCurrent(expat->parser);
+        if (expat->currentmarkuplen) {
+            Tcl_SetObjResult(expat->interp, 
+                             Tcl_NewStringObj(expat->currentmarkup,
+                                              expat->currentmarkuplen));
+        } else {
+            Tcl_ResetResult(expat->interp);
+        }
+        expat->currentmarkup = NULL;
+        expat->currentmarkuplen = 0;
+        if (expat->noexpand) {
+            XML_SetDefaultHandler(expat->parser,
+                                  TclGenExpatDefaultHandler);
+        } else {
+            XML_SetDefaultHandlerExpand(expat->parser,
+                                        TclGenExpatDefaultHandler);
+        }
+        result = TCL_OK;
+        break;
+
+    case EXPAT_DELETE:
     case EXPAT_FREE:
 
         CheckArgs (2,2,1,"");
 
         if (expat->parsingState > 1) {
-            Tcl_SetResult (interp, "parser freeing not allowed from within "
+            Tcl_SetResult (interp, "parser delete not allowed from within "
                            "callback", TCL_STATIC);
             result = TCL_ERROR;
         } else {
+#ifndef TDOM_NO_SCHEMA
+            if (expat->sdata) {
+                expat->sdata->inuse--;
+                tDOM_schemaReset (expat->sdata);
+            }
+#endif
             Tcl_DeleteCommand(interp, Tcl_GetString(expat->name));
             result = TCL_OK;
         }
@@ -725,6 +825,7 @@ TclExpatInstanceCmd (clientData, interp, objc, objv)
 
     case EXPAT_GET:
 
+        CheckArgs (3,3,2,"<option>");
         /* ericm@scriptics.com, 1999.6.28 */
         result = TclExpatGet(interp, expat, objc - 2, objv + 2);
         break;
@@ -738,8 +839,24 @@ TclExpatInstanceCmd (clientData, interp, objc, objv)
             break;
         }
         data = Tcl_GetStringFromObj(objv[2], &len);
+#ifndef TDOM_NO_SCHEMA
+        if (expat->sdata) {
+            if (expat->parsingState == 0) {
+                if (expat->sdata->validationState != VALIDATION_READY) {
+                    Tcl_SetResult (interp, "The configured schema command "
+                                   "is busy", TCL_STATIC);
+                    result = TCL_ERROR;
+                    break;
+                }
+            }
+            expat->sdata->parser = expat->parser;
+        }
+#endif
         result = TclExpatParse(interp, expat, data, len, EXPAT_INPUT_STRING);
         if (expat->final || result != TCL_OK) {
+#ifndef TDOM_NO_SCHEMA
+            resetsdata = 1;
+#endif
             expat->final = 1;
             expat->finished = 1;
         }
@@ -753,9 +870,25 @@ TclExpatInstanceCmd (clientData, interp, objc, objv)
             result = TCL_ERROR;
             break;
         }
+#ifndef TDOM_NO_SCHEMA
+        if (expat->sdata) {
+            if (expat->parsingState == 0) {
+                if (expat->sdata->validationState != VALIDATION_READY) {
+                    Tcl_SetResult (interp, "The configured schema command "
+                                   "is busy", TCL_STATIC);
+                    result = TCL_ERROR;
+                    break;
+                }
+            }
+            expat->sdata->parser = expat->parser;
+        }
+#endif
         data = Tcl_GetString(objv[2]);
         result = TclExpatParse(interp, expat, data, len, EXPAT_INPUT_CHANNEL);
         if (expat->final || result != TCL_OK) {
+#ifndef TDOM_NO_SCHEMA
+            resetsdata = 1;
+#endif
             expat->final = 1;
             expat->finished = 1;
         }
@@ -769,10 +902,26 @@ TclExpatInstanceCmd (clientData, interp, objc, objv)
             result = TCL_ERROR;
             break;
         }
+#ifndef TDOM_NO_SCHEMA
+        if (expat->sdata) {
+            if (expat->parsingState == 0) {
+                if (expat->sdata->validationState != VALIDATION_READY) {
+                    Tcl_SetResult (interp, "The configured schema command "
+                                   "is busy", TCL_STATIC);
+                    result = TCL_ERROR;
+                    break;
+                }
+            }
+            expat->sdata->parser = expat->parser;
+        }
+#endif
         data = Tcl_GetString(objv[2]);
         result = TclExpatParse (interp, expat, data, len, 
                                 EXPAT_INPUT_FILENAME);
         if (expat->final || result != TCL_OK) {
+#ifndef TDOM_NO_SCHEMA
+            resetsdata = 1;
+#endif
             expat->final = 1;
             expat->finished = 1;
         }
@@ -793,6 +942,11 @@ TclExpatInstanceCmd (clientData, interp, objc, objv)
 
   }
 
+#ifndef TDOM_NO_SCHEMA
+  if (resetsdata && expat->sdata) {
+      tDOM_schemaReset (expat->sdata);
+  }
+#endif
   return result;
 }
 
@@ -814,29 +968,27 @@ TclExpatInstanceCmd (clientData, interp, objc, objv)
  */
 
 static int
-TclExpatParse (interp, expat, data, len, type)
-     Tcl_Interp *interp;
-     TclGenExpatInfo *expat;
-     char *data;
-     int len;
-     TclExpat_InputType type;
-{
+TclExpatParse (
+    Tcl_Interp *interp,
+    TclGenExpatInfo *expat,
+    char *data,
+    domLength len,
+    TclExpat_InputType type
+) {
   int result, mode, done;
-  size_t bytesread;
+  domLength strl, bytesread;
   char s[255], buf[8*1024];
   int fd;
   XML_Parser  parser;
   Tcl_Channel channel = NULL;
   CHandlerSet *activeCHandlerSet;
-#if !TclOnly8Bits
   Tcl_Obj       *bufObj = NULL;
   Tcl_DString    dStr;
   int            useBinary;
   char          *str;
-#endif
 
   if (expat->finished) {
-      if ((result = TclExpatInitializeParser (interp, expat, 0)) != TCL_OK) 
+      if (TclExpatInitializeParser (interp, expat, 0) != TCL_OK) 
           return TCL_ERROR;
   }
 
@@ -861,9 +1013,16 @@ TclExpatParse (interp, expat, data, len, type)
 
   case EXPAT_INPUT_STRING:
       expat->parsingState = 2;
-      result = XML_Parse(expat->parser,
-                         data, len,
-                         expat->final);
+      do {
+          done = (len < TDOM_PCS);
+          result = XML_Parse(expat->parser, data,
+                             (int)(done ? len : TDOM_PCS),
+                             done ? expat->final : 0);
+          if (!done) {
+              data += TDOM_PCS;
+              len -= TDOM_PCS;
+          }
+      } while (!done && result == XML_STATUS_OK);
       expat->parsingState = 1;
       break;
 
@@ -882,13 +1041,12 @@ TclExpatParse (interp, expat, data, len, type)
                             "wasn't opened for reading", (char *) NULL);
           return TCL_ERROR;
       }
-#if !TclOnly8Bits
       Tcl_DStringInit (&dStr);
       if (Tcl_GetChannelOption (interp, channel, "-encoding", &dStr) 
           != TCL_OK) {
           return TCL_ERROR;
       }
-      if (strcmp (Tcl_DStringValue (&dStr), "binary")==0 ) useBinary = 1;
+      if (strcmp (Tcl_DStringValue (&dStr), "utf-8")==0 ) useBinary = 1;
       else useBinary = 0;
       Tcl_DStringFree (&dStr);
       expat->parsingState = 2;
@@ -896,14 +1054,8 @@ TclExpatParse (interp, expat, data, len, type)
           do {
               bytesread = Tcl_Read (channel, buf, sizeof (buf));
               done = bytesread < sizeof (buf);
-              if (done) {
-                  result = XML_Parse (expat->parser, buf, bytesread, done);
-              } else {
-                  if (!XML_Parse (expat->parser, buf, bytesread, done)) {
-                      result = 0;
-                      break;
-                  }
-              }
+              result = XML_Parse (expat->parser, buf, (int)bytesread, done);
+              if (result != XML_STATUS_OK) break;
           } while (!done);
       } else {
           bufObj = Tcl_NewObj();
@@ -912,11 +1064,9 @@ TclExpatParse (interp, expat, data, len, type)
           do {
               len = Tcl_ReadChars (channel, bufObj, 1024, 0);
               done = (len < 1024);
-              str = Tcl_GetStringFromObj (bufObj, &len);
-              if (!XML_Parse (expat->parser, str, len, done)) {
-                  result = 0;
-                  break;
-              }
+              str = Tcl_GetStringFromObj (bufObj, &strl);
+              result = XML_Parse (expat->parser, str, (int)strl, done);
+              if (result != XML_STATUS_OK) break;
           } while (!done);
           /* In case of a parsing error we need the string rep of the
              bufObj until the error reporting is done (otherwise,
@@ -926,21 +1076,6 @@ TclExpatParse (interp, expat, data, len, type)
               Tcl_DecrRefCount (bufObj);
           }
       }
-#else
-      expat->parsingState = 2;
-      do {
-          bytesread = Tcl_Read (channel, buf, sizeof (buf));
-          done = bytesread < sizeof (buf);
-          if (done) {
-              result = XML_Parse (expat->parser, buf, bytesread, done);
-          } else {
-              if (!XML_Parse (expat->parser, buf, bytesread, done)) {
-                  result = 0;
-                      break;
-              }
-          }
-      } while (!done);
-#endif /* !TclOnly8Bits */
       expat->parsingState = 1;
       break;
 
@@ -955,8 +1090,8 @@ TclExpatParse (interp, expat, data, len, type)
       parser = expat->parser;
       expat->parsingState = 2;
       for (;;) {
-          int nread;
-          char *fbuf = XML_GetBuffer (parser, READ_SIZE);
+          domLength nread;
+          char *fbuf = XML_GetBuffer (parser, TDOM_EXPAT_READ_SIZE);
           if (!fbuf) {
               close (fd);
               Tcl_ResetResult (interp);
@@ -964,7 +1099,7 @@ TclExpatParse (interp, expat, data, len, type)
               expat->parsingState = 1;
               return TCL_ERROR;
           }
-          nread = read(fd, fbuf, READ_SIZE);
+          nread = read(fd, fbuf, TDOM_EXPAT_READ_SIZE);
           if (nread < 0) {
               close (fd);
               Tcl_ResetResult (interp);
@@ -973,13 +1108,9 @@ TclExpatParse (interp, expat, data, len, type)
               expat->parsingState = 1;
               return TCL_ERROR;
           }
-          if (!XML_ParseBuffer (parser, nread, nread == 0)) {
+          result = XML_ParseBuffer (parser, (int)nread, nread == 0);
+          if (result != XML_STATUS_OK || !nread) {
               close (fd);
-              result = 0;
-              break;
-          }
-          if (nread == 0) {
-              close(fd);
               break;
           }
       }
@@ -993,24 +1124,25 @@ TclExpatParse (interp, expat, data, len, type)
       }
       else {
           Tcl_ResetResult(interp);
-          sprintf(s, "%ld", XML_GetCurrentLineNumber(expat->parser));
+          sprintf(s, "%" TDOM_LS_MODIFIER "d",
+                  XML_GetCurrentLineNumber(expat->parser));
           Tcl_AppendResult(interp, "error \"",
                            XML_ErrorString(XML_GetErrorCode(expat->parser)),
                            "\" at line ", s, " character ", NULL);
-          sprintf(s, "%ld", XML_GetCurrentColumnNumber(expat->parser));
+          sprintf(s, "%" TDOM_LS_MODIFIER "d",
+                  XML_GetCurrentColumnNumber(expat->parser));
           Tcl_AppendResult(interp, s, NULL);
       }
-#if !TclOnly8Bits
       if (bufObj) {
           Tcl_DecrRefCount (bufObj);
       }
-#endif
       return TCL_ERROR;
   }
   switch (expat->status) {
     case TCL_OK:
     case TCL_BREAK:
     case TCL_CONTINUE:
+    case TCL_RETURN:
       Tcl_ResetResult(interp);
       return TCL_OK;
 
@@ -1045,13 +1177,13 @@ TclExpatParse (interp, expat, data, len, type)
  */
 
 static int
-TclExpatConfigure (interp, expat, objc, objv)
-     Tcl_Interp *interp;
-     TclGenExpatInfo *expat;
-     int objc;
-     Tcl_Obj *CONST objv[];
-{
-  static CONST84 char *switches[] = {
+TclExpatConfigure (
+    Tcl_Interp *interp,
+    TclGenExpatInfo *expat,
+    int objc,
+    Tcl_Obj *const objv[]
+) {
+  static const char *switches[] = {
     "-final",
     "-baseurl",
     "-elementstartcommand",
@@ -1066,6 +1198,11 @@ TclExpatConfigure (interp, expat, objc, objv)
     "-endnamespacedeclcommand",
     "-ignorewhitecdata",
     "-useForeignDTD",
+    "-namespace",
+    "-namespaceseparator",
+    "-billionLaughsAttackProtectionMaximumAmplification",
+    "-billionLaughsAttackProtectionActivationThreshold",
+    "-keepTextStart",
 
     "-commentcommand",
     "-notstandalonecommand",
@@ -1081,6 +1218,10 @@ TclExpatConfigure (interp, expat, objc, objv)
     "-ignorewhitespace",
     "-handlerset",
     "-noexpand",
+    "-fastcall",
+#ifndef TDOM_NO_SCHEMA
+    "-validateCmd",
+#endif
     (char *) NULL
   };
   enum switches {
@@ -1094,6 +1235,11 @@ TclExpatConfigure (interp, expat, objc, objv)
     EXPAT_ENDNAMESPACEDECLCMD,
     EXPAT_IGNOREWHITECDATA,
     EXPAT_USEFOREIGNDTD,
+    EXPAT_NAMESPACE,
+    EXPAT_NAMESPACESEPARATOR,
+    EXPAT_BLAPMAXIMUMAMPLIFICATION,
+    EXPAT_BLAPACTIVATIONTHRESHOLD,
+    EXPAT_KEEPTEXTSTART,
 
     EXPAT_COMMENTCMD, EXPAT_NOTSTANDALONECMD,
     EXPAT_STARTCDATASECTIONCMD, EXPAT_ENDCDATASECTIONCMD,
@@ -1104,9 +1250,13 @@ TclExpatConfigure (interp, expat, objc, objv)
     EXPAT_ENTITYDECLCOMMAND,
     EXPAT_NOWHITESPACE,
     EXPAT_HANDLERSET,
-    EXPAT_NOEXPAND
+    EXPAT_NOEXPAND,
+    EXPAT_FASTCALL
+#ifndef TDOM_NO_SCHEMA
+    ,EXPAT_VALIDATECMD
+#endif
   };
-  static CONST84 char *paramEntityParsingValues[] = {
+  static const char *paramEntityParsingValues[] = {
       "always",
       "never",
       "notstandalone",
@@ -1117,47 +1267,160 @@ TclExpatConfigure (interp, expat, objc, objv)
       EXPAT_PARAMENTITYPARSINGNEVER,
       EXPAT_PARAMENTITYPARSINGNOTSTANDALONE
   };
-  int optionIndex, value, bool;
-  Tcl_Obj *CONST *objPtr = objv;
+  int optionIndex, value, boolVal;
+  Tcl_Obj *const *objPtr = objv;
   Tcl_CmdInfo cmdInfo;
   int rc;
+  domLength len;
   char *handlerSetName = NULL;
   TclHandlerSet *tmpTclHandlerSet, *activeTclHandlerSet = NULL;
+  Tcl_UniChar uniChar;
+  double maximumAmplification;
+  long activationThreshold;
+#ifndef TDOM_NO_SCHEMA
+  char *schemacmd;
+#endif
 
   if (expat->firstTclHandlerSet 
       && (strcmp ("default", expat->firstTclHandlerSet->name)==0)) {
       activeTclHandlerSet = expat->firstTclHandlerSet;
   }
-  while (objc > 1) {
+  while (objc > 0) {
     if (Tcl_GetIndexFromObj(interp, objPtr[0], switches,
 			    "switch", 0, &optionIndex) != TCL_OK) {
         return TCL_ERROR;
     }
+    if (objc == 1) {
+        if (optionIndex != EXPAT_NAMESPACE) {
+            Tcl_WrongNumArgs (interp, 1, objPtr, "<value>");
+            return TCL_ERROR;
+        }
+    }
     switch ((enum switches) optionIndex) {
+      case EXPAT_NAMESPACE:             /* -namespace */
+
+        /* This option is a creation time / set once one */
+        if (!expat->parser) {
+            expat->ns_mode = 1;
+        }
+        objPtr++;
+        objc--;
+        continue;
+
+      case EXPAT_NAMESPACESEPARATOR:    /* -namespaceseparator */
+
+        len = Tcl_GetCharLength (objPtr[1]);
+        if (len > 1) {
+            Tcl_SetResult (interp, "invalid -namespaceseparator argument",
+                           NULL);
+            return TCL_ERROR;
+        }
+        if (len == 0) {
+            if (!expat->parser) {
+                expat->nsSeparator = 0;
+            }
+            break;
+        }
+        Tcl_UtfToUniChar (Tcl_GetString (objPtr[1]), &uniChar);
+        if (uniChar > 255) {
+            Tcl_SetResult (interp, "invalid -namespaceseparator argument",
+                           NULL);
+            return TCL_ERROR;
+        }
+        /* This option is a creation time / set once one */
+        if (!expat->parser) {
+            expat->nsSeparator = (XML_Char)uniChar;
+        }
+        break;
+
+      case EXPAT_BLAPMAXIMUMAMPLIFICATION:
+          /* -billionLaughsAttackProtectionMaximumAmplification */
+          if (Tcl_GetDoubleFromObj (interp, objv[1], &maximumAmplification)
+              != TCL_OK) {
+              Tcl_SetResult(interp, "The option \""
+                            "-billionLaughsAttackProtectionMaximumAmplification"
+                            "\" requires a float >= 1.0 as argument.", NULL);
+              return TCL_ERROR;
+          }
+          if (maximumAmplification > (double)FLT_MAX || maximumAmplification < 1.0) {
+              Tcl_SetResult(interp, "The option \""
+                            "-billionLaughsAttackProtectionMaximumAmplification"
+                            "\" requires a float >= 1.0 as argument.", NULL);
+              return TCL_ERROR;
+          }
+#if defined(XML_DTD) && (XML_MAJOR_VERSION == 2) && (XML_MINOR_VERSION >= 4)
+          if (expat->parser) {
+              if (XML_SetBillionLaughsAttackProtectionMaximumAmplification (
+                      expat->parser, (float)maximumAmplification) == XML_FALSE) {
+                  Tcl_SetResult(interp, "The option \""
+                                "-billionLaughsAttackProtectionMaximumAmplification"
+                                "\" requires a float >= 1.0 as argument.",
+                                NULL);
+                  return TCL_ERROR;
+              }
+          } else {
+              expat->maximumAmplification = (float) maximumAmplification;
+          }
+#endif          
+          break;
+
+      case EXPAT_BLAPACTIVATIONTHRESHOLD:
+          /* -billionLaughsAttackProtectionActivationThreshold */
+          if (Tcl_GetLongFromObj (interp, objv[1], &activationThreshold)
+              != TCL_OK) {
+              Tcl_SetResult (interp, "The option \""
+                            "-billionLaughsAttackProtectionActivationThreshold"
+                             "\" requires a long > 0 as argument.", NULL);
+              return TCL_ERROR;
+          }
+          if (activationThreshold < 1) {
+              Tcl_SetResult (interp, "The option \""
+                             "-billionLaughsAttackProtectionActivationThreshold"
+                             "\" requires a long > 0 as argument.", NULL);
+              return TCL_ERROR;
+          }
+#if defined(XML_DTD) && (XML_MAJOR_VERSION == 2) && (XML_MINOR_VERSION >= 4)
+          if (expat->parser) {
+              if (XML_SetBillionLaughsAttackProtectionActivationThreshold (
+                      expat->parser, activationThreshold) == XML_FALSE) {
+                  Tcl_SetResult(interp, "The option \""
+                                "-billionLaughsAttackProtectionActivationThreshold"
+                                "\" requires a long > 0 as argument.", NULL);
+                  return TCL_ERROR;
+              }
+          } else {
+              expat->activationThreshold = activationThreshold;
+          }
+#endif          
+          break;
+          
       case EXPAT_FINAL:			/* -final */
 
-	if (Tcl_GetBooleanFromObj(interp, objPtr[1], &bool) != TCL_OK) {
+	if (Tcl_GetBooleanFromObj(interp, objPtr[1], &boolVal) != TCL_OK) {
             return TCL_ERROR;
 	}
 
-        expat->final = bool;
+        expat->final = boolVal;
 	break;
 
-      case EXPAT_BASE:			/* -base */
+      case EXPAT_BASE:			/* -baseurl */
 
-        if (expat->finished) {
-            if (expat->baseURI) {
-                Tcl_DecrRefCount (expat->baseURI);
-            }
+        if (expat->baseURI) {
+            Tcl_DecrRefCount (expat->baseURI);
+            expat->baseURI = NULL;
+        }
+        if (!expat->parser || expat->finished) {
             expat->baseURI = objPtr[1];
             Tcl_IncrRefCount (expat->baseURI);
-        } else {
-            if (XML_SetBase(expat->parser, Tcl_GetString(objPtr[1]))
-                == 0) {
-                Tcl_SetResult(interp, "unable to set base URL", NULL);
-                return TCL_ERROR;
+	} else {
+            if (expat->parser) {
+                if (XML_SetBase(expat->parser, Tcl_GetString(objPtr[1]))
+                    == 0) {
+                    Tcl_SetResult(interp, "unable to set base URL", NULL);
+                    return TCL_ERROR;
+                }
             }
-	}
+        }
 	break;
 
       case EXPAT_ELEMENTSTARTCMD:	/* -elementstartcommand */
@@ -1169,13 +1432,16 @@ TclExpatConfigure (interp, expat, objc, objv)
 
 	activeTclHandlerSet->elementstartcommand = objPtr[1];
 	Tcl_IncrRefCount(activeTclHandlerSet->elementstartcommand);
-        rc = Tcl_GetCommandInfo(interp, Tcl_GetString(objPtr[1]), &cmdInfo);
-        if (rc && cmdInfo.isNativeObjectProc) {
-            activeTclHandlerSet->elementstartObjProc = cmdInfo.objProc;
-            activeTclHandlerSet->elementstartclientData 
-                = cmdInfo.objClientData;
+        if (activeTclHandlerSet->fastCall) {
+            rc = Tcl_GetCommandInfo(interp, Tcl_GetString(objPtr[1]), &cmdInfo);
+            if (rc && cmdInfo.isNativeObjectProc) {
+                activeTclHandlerSet->elementstartObjProc = cmdInfo.objProc;
+                activeTclHandlerSet->elementstartclientData 
+                    = cmdInfo.objClientData;
+            } else {
+                activeTclHandlerSet->elementstartObjProc = NULL;
+            }
         } else {
-            /* hmoreau 22 May 2003 */
             activeTclHandlerSet->elementstartObjProc = NULL;
         }
 	break;
@@ -1189,12 +1455,15 @@ TclExpatConfigure (interp, expat, objc, objv)
 
 	activeTclHandlerSet->elementendcommand = objPtr[1];
 	Tcl_IncrRefCount(activeTclHandlerSet->elementendcommand);
-        rc = Tcl_GetCommandInfo(interp, Tcl_GetString(objPtr[1]), &cmdInfo);
-        if (rc && cmdInfo.isNativeObjectProc) {
-            activeTclHandlerSet->elementendObjProc = cmdInfo.objProc;
-            activeTclHandlerSet->elementendclientData = cmdInfo.objClientData;
+        if (activeTclHandlerSet->fastCall) {
+            rc = Tcl_GetCommandInfo(interp, Tcl_GetString(objPtr[1]), &cmdInfo);
+            if (rc && cmdInfo.isNativeObjectProc) {
+                activeTclHandlerSet->elementendObjProc = cmdInfo.objProc;
+                activeTclHandlerSet->elementendclientData = cmdInfo.objClientData;
+            } else {
+                activeTclHandlerSet->elementendObjProc = NULL;
+            }
         } else {
-            /* hmoreau 22 May 2003 */
             activeTclHandlerSet->elementendObjProc = NULL;
         }
 	break;
@@ -1232,12 +1501,15 @@ TclExpatConfigure (interp, expat, objc, objv)
 
 	activeTclHandlerSet->datacommand = objPtr[1];
 	Tcl_IncrRefCount(activeTclHandlerSet->datacommand);
-        rc = Tcl_GetCommandInfo (interp, Tcl_GetString(objPtr[1]), &cmdInfo);
-        if (rc && cmdInfo.isNativeObjectProc) {
-            activeTclHandlerSet->datacommandObjProc = cmdInfo.objProc;
-            activeTclHandlerSet->datacommandclientData = cmdInfo.objClientData;
+        if (activeTclHandlerSet->fastCall) {
+            rc = Tcl_GetCommandInfo (interp, Tcl_GetString(objPtr[1]), &cmdInfo);
+            if (rc && cmdInfo.isNativeObjectProc) {
+                activeTclHandlerSet->datacommandObjProc = cmdInfo.objProc;
+                activeTclHandlerSet->datacommandclientData = cmdInfo.objClientData;
+            } else {
+                activeTclHandlerSet->datacommandObjProc = NULL;
+            }
         } else {
-            /* hmoreau 22 May 2003 */
             activeTclHandlerSet->datacommandObjProc = NULL;
         }
 	break;
@@ -1321,12 +1593,19 @@ TclExpatConfigure (interp, expat, objc, objv)
 
       case EXPAT_USEFOREIGNDTD:                /* -useForeignDTD */
         
-        if (Tcl_GetBooleanFromObj (interp, objPtr[1], &bool) != TCL_OK) {
+        if (Tcl_GetBooleanFromObj (interp, objPtr[1], &boolVal) != TCL_OK) {
             return TCL_ERROR;
         }
-        /* Cannot be changed after parsing as started (which is kind of
-           understandable). We silently ignore return code. */
-        XML_UseForeignDTD (expat->parser, (unsigned char)bool);
+        if (expat->parser) {
+            /* Cannot be changed after parsing as started (which is
+               kind of understandable). */
+            if (XML_UseForeignDTD (expat->parser, (unsigned char)boolVal)
+                != XML_ERROR_NONE) {
+                expat->useForeignDTD = boolVal;
+            }
+        } else {
+            expat->useForeignDTD = boolVal;
+        }
         break;
 
       case EXPAT_COMMENTCMD:      /* -commentcommand */
@@ -1448,29 +1727,26 @@ TclExpatConfigure (interp, expat, objc, objv)
           break;
 
       case EXPAT_PARAMENTITYPARSING: /* -paramentityparsing */
-	  /* ericm@scriptics */
 	  if (Tcl_GetIndexFromObj(interp, objPtr[1], paramEntityParsingValues,
 		  "value", 0, &value) != TCL_OK) {
               return TCL_ERROR;
 	  }
-	  switch ((enum paramEntityParsingValues) value) {
-	      case EXPAT_PARAMENTITYPARSINGALWAYS:
-		  XML_SetParamEntityParsing(expat->parser,
-			  XML_PARAM_ENTITY_PARSING_ALWAYS);
-                  expat->paramentityparsing = XML_PARAM_ENTITY_PARSING_ALWAYS;
-		  break;
-	      case EXPAT_PARAMENTITYPARSINGNEVER:
-		  XML_SetParamEntityParsing(expat->parser,
-			  XML_PARAM_ENTITY_PARSING_NEVER);
-                  expat->paramentityparsing = XML_PARAM_ENTITY_PARSING_NEVER;
-		  break;
-	      case EXPAT_PARAMENTITYPARSINGNOTSTANDALONE:
-		  XML_SetParamEntityParsing(expat->parser,
-			  XML_PARAM_ENTITY_PARSING_UNLESS_STANDALONE);
-                  expat->paramentityparsing = 
-                      XML_PARAM_ENTITY_PARSING_UNLESS_STANDALONE;
-		  break;
+          switch ((enum paramEntityParsingValues) value) {
+          case EXPAT_PARAMENTITYPARSINGALWAYS:
+              expat->paramentityparsing = XML_PARAM_ENTITY_PARSING_ALWAYS;
+              break;
+          case EXPAT_PARAMENTITYPARSINGNEVER:
+              expat->paramentityparsing = XML_PARAM_ENTITY_PARSING_NEVER;
+              break;
+          case EXPAT_PARAMENTITYPARSINGNOTSTANDALONE:
+              expat->paramentityparsing = 
+                  XML_PARAM_ENTITY_PARSING_UNLESS_STANDALONE;
+              break;
 	  }
+          if (expat->parser) {
+              XML_SetParamEntityParsing (expat->parser,
+                                         expat->paramentityparsing);
+          }
 	  break;
 
     case EXPAT_HANDLERSET:
@@ -1500,22 +1776,66 @@ TclExpatConfigure (interp, expat, objc, objv)
         break;
 
     case EXPAT_NOEXPAND:
-        if (Tcl_GetBooleanFromObj (interp, objv[1], &bool) != TCL_OK) {
+        if (Tcl_GetBooleanFromObj (interp, objPtr[1], &boolVal) != TCL_OK) {
             return TCL_ERROR;
         }
-        if (bool) {
-            XML_SetDefaultHandlerExpand(expat->parser, NULL);
-            XML_SetDefaultHandler(expat->parser,
-                        (XML_DefaultHandler) TclGenExpatDefaultHandler);
+        if (boolVal) {
+            XML_SetDefaultHandler( expat->parser,
+                                   TclGenExpatDefaultHandler);
+        } else {
+            XML_SetDefaultHandlerExpand( expat->parser,
+                                         TclGenExpatDefaultHandler);
         }
-        else {
-            XML_SetDefaultHandler(expat->parser, NULL);
-            XML_SetDefaultHandlerExpand(expat->parser,
-                        (XML_DefaultHandler) TclGenExpatDefaultHandler);
-        }
-        expat->noexpand = bool;
+        expat->noexpand = boolVal;
         break;
 
+    case EXPAT_FASTCALL:
+        if (Tcl_GetBooleanFromObj (interp, objPtr[1], &boolVal) != TCL_OK) {
+            return TCL_ERROR;
+        }
+        CheckDefaultTclHandlerSet;
+        activeTclHandlerSet->fastCall = boolVal;
+        break;
+                  
+    case EXPAT_KEEPTEXTSTART:
+        if (Tcl_GetBooleanFromObj(interp, objPtr[1], &boolVal) != TCL_OK) {
+            return TCL_ERROR;
+	}
+
+        expat->keepTextStart = boolVal;
+	break;
+
+#ifndef TDOM_NO_SCHEMA
+    case EXPAT_VALIDATECMD:
+        schemacmd = Tcl_GetString (objv[1]);
+        if (schemacmd[0] == '\0') {
+            if (expat->sdata) {
+                expat->sdata->inuse--;
+                tDOM_schemaReset (expat->sdata);
+                expat->sdata = NULL;
+            }
+        } else {
+            if (expat->sdata) {
+                expat->sdata->inuse--;
+                tDOM_schemaReset (expat->sdata);
+                expat->sdata = NULL;
+            }                
+            if (!Tcl_GetCommandInfo(interp, schemacmd, &cmdInfo)) {
+                SetResult3("The \"-validateCmd\" argument \"",
+                           Tcl_GetString(objv[1]),
+                           "\" is not a tDOM validation command.");
+                return TCL_ERROR;
+            }
+            if (cmdInfo.objProc != tDOM_schemaInstanceCmd) {
+                SetResult3("The \"-validateCmd\" argument \"",
+                           Tcl_GetString(objv[1]),
+                           "\" is not a tDOM validation command.");
+                return TCL_ERROR;
+            }
+            expat->sdata = (SchemaData *) cmdInfo.objClientData;
+            expat->sdata->inuse++;
+        }
+#endif
     }
 
     objPtr += 2;
@@ -1543,13 +1863,13 @@ TclExpatConfigure (interp, expat, objc, objv)
  */
 
 static int
-TclExpatCget (interp, expat, objc, objv)
-     Tcl_Interp *interp;
-     TclGenExpatInfo *expat;
-     int objc;
-     Tcl_Obj *CONST objv[];
-{
-    static CONST84 char *switches[] = {
+TclExpatCget (
+    Tcl_Interp *interp,
+    TclGenExpatInfo *expat,
+    int objc,
+    Tcl_Obj *const objv[]
+) {
+    static const char *switches[] = {
         "-final",
         "-baseurl",
         "-elementstartcommand",
@@ -1579,6 +1899,7 @@ TclExpatCget (interp, expat, objc, objv)
         "-handlerset",
         "-noexpand",
         "-namespace",
+        "-namespaceseparator",
         (char *) NULL
     };
     enum switches {
@@ -1603,12 +1924,16 @@ TclExpatCget (interp, expat, objc, objv)
         EXPAT_NOWHITESPACE,
         EXPAT_HANDLERSET,
         EXPAT_NOEXPAND,
-        EXPAT_NAMESPACE
+        EXPAT_NAMESPACE,
+        EXPAT_NAMESPACESEPARATOR
     };
-    int optionIndex;
+    int optionIndex, len;
     TclHandlerSet *activeTclHandlerSet = NULL;
     char *handlerSetName = NULL;
     Tcl_Obj*  objPtr;
+    char utfBuf[TCL_UTF_MAX];
+    Tcl_DString dStr;
+    Tcl_UniChar uniChar;
 
     if (Tcl_GetIndexFromObj(interp, objv[0], switches,
 			    "switch", 0, &optionIndex) != TCL_OK) {
@@ -1662,9 +1987,9 @@ TclExpatCget (interp, expat, objc, objv)
           Tcl_SetResult(interp, expat->final ? "1" : "0", NULL);
           return TCL_OK;
 
-      case EXPAT_BASE:			/* -base */
+      case EXPAT_BASE:			/* -baseurl */
 
-          if (expat->finished) {
+          if (!expat->parser || expat->finished) {
               Tcl_SetResult (interp, expat->baseURI != NULL
                              ? Tcl_GetString (expat->baseURI) : "", NULL);
           } else {
@@ -1703,6 +2028,18 @@ TclExpatCget (interp, expat, objc, objv)
       case EXPAT_NAMESPACE: /* -namespace */
 
         SetIntResult (interp, expat->ns_mode);
+        return TCL_OK;
+
+      case EXPAT_NAMESPACESEPARATOR: /* -namespaceseparator */
+
+        if (expat->nsSeparator) {
+            uniChar = expat->nsSeparator;
+            len = (int) Tcl_UniCharToUtf (uniChar, utfBuf);
+            Tcl_DStringInit (&dStr);
+            Tcl_DStringAppend (&dStr, utfBuf, len);
+            Tcl_DStringResult (interp, &dStr);
+            Tcl_DStringFree (&dStr);
+        }
         return TCL_OK;
 
       case EXPAT_NOWHITESPACE:
@@ -1945,13 +2282,14 @@ TclExpatCget (interp, expat, objc, objv)
  *----------------------------------------------------------------------------
  */
 static int
-TclExpatGet (interp, expat, objc, objv)
-     Tcl_Interp *interp;
-     TclGenExpatInfo *expat;
-     int objc;
-     Tcl_Obj *CONST objv[];
+TclExpatGet (
+    Tcl_Interp *interp,
+    TclGenExpatInfo *expat,
+    int UNUSED(objc),
+    Tcl_Obj *const objv[]
+)
 {
-  static CONST84 char *getSwitches[] = {
+  static const char *getSwitches[] = {
     "-specifiedattributecount",
     "-currentbytecount",
     "-currentlinenumber",
@@ -1969,12 +2307,7 @@ TclExpatGet (interp, expat, objc, objv)
   int switchIndex;
   Tcl_Obj *resultPtr;
 
-  if (objc > 1) {
-    Tcl_SetResult(interp, "Only one value may be requested at a time",
-		  TCL_STATIC);
-    return TCL_ERROR;
-  }
-
+  /* objc is already checked by caller */
   if (Tcl_GetIndexFromObj(interp, objv[0], getSwitches,
 			  "switch", 0, &switchIndex) != TCL_OK) {
     return TCL_ERROR;
@@ -1990,22 +2323,48 @@ TclExpatGet (interp, expat, objc, objv)
 
     case EXPAT_CURRENTBYTECOUNT:
 
-      Tcl_SetIntObj(resultPtr, XML_GetCurrentByteCount(expat->parser));
+      Tcl_SetWideIntObj(resultPtr, XML_GetCurrentByteCount(expat->parser));
       break;
 
     case EXPAT_CURRENTLINENUMBER:
-
-      Tcl_SetIntObj(resultPtr, XML_GetCurrentLineNumber(expat->parser));
+        if (expat->keepTextStart && expat->cdata) {
+            /* TclGenExpatCharacterDataHandler() was called and
+             * initialized expat->cdata, but expat->cdata isn't reset by
+             * TclExpatDispatchPCDATA(), so we're called from
+             * -characterdatacommand */
+            Tcl_SetWideIntObj(resultPtr, expat->cdataStartLine);
+        } else {
+            Tcl_SetWideIntObj(resultPtr,
+                              XML_GetCurrentLineNumber(expat->parser));
+        }
+        
       break;
 
     case EXPAT_CURRENTCOLUMNNUMBER:
-
-      Tcl_SetIntObj(resultPtr, XML_GetCurrentColumnNumber(expat->parser));
+        if (expat->keepTextStart && expat->cdata) {
+            /* TclGenExpatCharacterDataHandler() was called and
+             * initialized expat->cdata, but expat->cdata isn't reset by
+             * TclExpatDispatchPCDATA(), so we're called from
+             * -characterdatacommand */
+            Tcl_SetWideIntObj(resultPtr, expat->cdataStartColumn);
+        } else {
+            Tcl_SetWideIntObj(resultPtr,
+                              XML_GetCurrentColumnNumber(expat->parser));
+        }
       break;
 
     case EXPAT_CURRENTBYTEINDEX:
 
-      Tcl_SetLongObj(resultPtr, XML_GetCurrentByteIndex(expat->parser));
+        if (expat->keepTextStart && expat->cdata) {
+            /* TclGenExpatCharacterDataHandler() was called and
+             * initialized expat->cdata, but expat->cdata isn't reset by
+             * TclExpatDispatchPCDATA(), so we're called from
+             * -characterdatacommand */
+            Tcl_SetWideIntObj(resultPtr, expat->cdataStartByteIndex);
+        } else {
+            Tcl_SetWideIntObj(resultPtr,
+                              XML_GetCurrentByteIndex(expat->parser));
+        }
       break;
 
   }
@@ -2031,14 +2390,15 @@ TclExpatGet (interp, expat, objc, objv)
  */
 
 static void
-TclExpatHandlerResult(expat, handlerSet, result)
-     TclGenExpatInfo *expat;
-     TclHandlerSet *handlerSet;
-     int result;
-{
+TclExpatHandlerResult(
+    TclGenExpatInfo *expat,
+    TclHandlerSet *handlerSet,
+    int result
+) {
   switch (result) {
     case TCL_OK:
       handlerSet->status = TCL_OK;
+      Tcl_ResetResult (expat->interp);
       break;
 
     case TCL_CONTINUE:
@@ -2050,29 +2410,43 @@ TclExpatHandlerResult(expat, handlerSet, result)
        */
       handlerSet->status = TCL_CONTINUE;
       handlerSet->continueCount = 1;
+      Tcl_ResetResult (expat->interp);
       break;
 
     case TCL_BREAK:
       /*
-       * Skip all further callbacks, but return OK.
+       * Skip all further callbacks of this handlerSet, but return OK.
        */
       handlerSet->status = TCL_BREAK;
+      Tcl_ResetResult (expat->interp);
       break;
 
     case TCL_ERROR:
       /*
-       * Skip all further callbacks, and return error.
+       * Cancel parsing and return error.
        */
       expat->status = TCL_ERROR;
+      XML_StopParser (expat->parser, 1);
       expat->result = Tcl_GetObjResult(expat->interp);
+      Tcl_IncrRefCount(expat->result);
+      break;
+
+    case TCL_RETURN:
+      /*
+       * Cancel parser and return OK.
+       */
+      expat->status = TCL_RETURN;
+      XML_StopParser (expat->parser, 1);
+      expat->result = Tcl_NewObj ();
       Tcl_IncrRefCount(expat->result);
       break;
       
     default:
       /*
-       * Skip all further callbacks, set return value and return error.
+       * Cancel parser and return the error code.
        */
       expat->status = result;
+      XML_StopParser (expat->parser, 1);
       expat->result = Tcl_GetObjResult(expat->interp);
       Tcl_IncrRefCount(expat->result);
       break;
@@ -2096,11 +2470,11 @@ TclExpatHandlerResult(expat, handlerSet, result)
  */
 
 static void
-TclGenExpatElementStartHandler(userData, name, atts)
-     void *userData;
-     const char *name;
-     const char **atts;
-{
+TclGenExpatElementStartHandler(
+    void *userData,
+    const char *name,
+    const char **atts
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *atList = NULL;
   const char **atPtr;
@@ -2150,8 +2524,8 @@ TclGenExpatElementStartHandler(userData, name, atts)
           atList = Tcl_NewListObj(0, NULL);
           Tcl_IncrRefCount (atList);
           for (atPtr = atts; atPtr[0] && atPtr[1]; atPtr += 2) {
-              Tcl_ListObjAppendElement(expat->interp, atList, Tcl_NewStringObj((char *)atPtr[0], strlen(atPtr[0])));
-              Tcl_ListObjAppendElement(expat->interp, atList, Tcl_NewStringObj((char *)atPtr[1], strlen(atPtr[1])));
+              Tcl_ListObjAppendElement(expat->interp, atList, Tcl_NewStringObj((char *)atPtr[0], (domLength)strlen(atPtr[0])));
+              Tcl_ListObjAppendElement(expat->interp, atList, Tcl_NewStringObj((char *)atPtr[1], (domLength)strlen(atPtr[1])));
           }
           vector[2] = atList;
       }
@@ -2181,17 +2555,8 @@ TclGenExpatElementStartHandler(userData, name, atts)
               Tcl_ListObjAppendElement(expat->interp, cmdPtr,
                                        Tcl_NewStringObj((char *)name, -1));
               Tcl_ListObjAppendElement(expat->interp, cmdPtr, atList);
-
-              /*
-               * It would be desirable to be able to terminate parsing
-               * if the return result is TCL_ERROR or TCL_BREAK.
-               */
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-              result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
               result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
-                                     TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
+                                     TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT );
 
               Tcl_DecrRefCount(cmdPtr);
               Tcl_Release((ClientData) expat->interp);
@@ -2215,6 +2580,22 @@ TclGenExpatElementStartHandler(userData, name, atts)
       activeCHandlerSet = activeCHandlerSet->nextHandlerSet;
   }
 
+#ifndef TDOM_NO_SCHEMA
+  if (expat->sdata) {
+      if (tDOM_probeElement (expat->interp, expat->sdata, name, NULL)
+          != TCL_OK) {
+          TclExpatHandlerResult (expat, NULL, TCL_ERROR);
+      }
+      if (atts[0] || (expat->sdata->stack
+                      && expat->sdata->stack->pattern->attrs)) {
+          if (tDOM_probeAttributes (expat->interp, expat->sdata, atts)
+              != TCL_OK) {
+              expat->sdata->validationState = VALIDATION_ERROR;
+              TclExpatHandlerResult (expat, NULL, TCL_ERROR);
+          }
+      }
+  }
+#endif
   return;
 }
 
@@ -2236,10 +2617,10 @@ TclGenExpatElementStartHandler(userData, name, atts)
  */
 
 static void
-TclGenExpatElementEndHandler(userData, name)
-     void *userData;
-     CONST char *name;
-{
+TclGenExpatElementEndHandler(
+    void *userData,
+    const char *name
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   int result;
   Tcl_Obj *vector[2], *ename = NULL;
@@ -2306,17 +2687,8 @@ TclGenExpatElementEndHandler(userData, name)
 
               Tcl_ListObjAppendElement(expat->interp, cmdPtr,
                                        Tcl_NewStringObj((char *)name, -1));
-
-              /*
-               * It would be desirable to be able to terminate parsing
-               * if the return result is TCL_ERROR or TCL_BREAK.
-               */
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-              result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
               result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                                      TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT );
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
               Tcl_DecrRefCount(cmdPtr);
               Tcl_Release((ClientData) expat->interp);
@@ -2340,6 +2712,13 @@ TclGenExpatElementEndHandler(userData, name)
       activeCHandlerSet = activeCHandlerSet->nextHandlerSet;
   }
 
+#ifndef TDOM_NO_SCHEMA
+  if (expat->sdata) {
+      if (tDOM_probeElementEnd (expat->interp, expat->sdata) != TCL_OK) {
+          TclExpatHandlerResult (expat, NULL, TCL_ERROR);
+      }
+  }
+#endif
   return;
 }
 
@@ -2349,7 +2728,9 @@ TclGenExpatElementEndHandler(userData, name)
  *
  * TclGenExpatStartNamespaceDeclHandler --
  *
- *	Called by expat for each start tag.
+ *	Called by expat for each namespace declaration command (and is
+ *	called before the start tag handler on which the namespace is
+ *	declared).
  *
  * Results:
  *	None.
@@ -2361,11 +2742,11 @@ TclGenExpatElementEndHandler(userData, name)
  */
 
 static void
-TclGenExpatStartNamespaceDeclHandler(userData, prefix, uri)
-     void       *userData;
-     const char *prefix;
-     const char *uri;
-{
+TclGenExpatStartNamespaceDeclHandler(
+    void       *userData,
+    const char *prefix,
+    const char *uri
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj      *cmdPtr;
   int           result;
@@ -2381,14 +2762,6 @@ TclGenExpatStartNamespaceDeclHandler(userData, prefix, uri)
 
       switch (activeTclHandlerSet->status) {
       case TCL_CONTINUE:
-          /*
-           * We're currently skipping elements looking for the
-           * close of the continued element.
-           */
-
-          activeTclHandlerSet->continueCount++;
-          goto nextTcl;
-          break;
       case TCL_BREAK:
           goto nextTcl;
           break;
@@ -2412,17 +2785,8 @@ TclGenExpatStartNamespaceDeclHandler(userData, prefix, uri)
                                Tcl_NewStringObj((char *)prefix, -1));
       Tcl_ListObjAppendElement(expat->interp, cmdPtr,
                                Tcl_NewStringObj((char *)uri,    -1));
-
-      /*
-       * It would be desirable to be able to terminate parsing
-       * if the return result is TCL_ERROR or TCL_BREAK.
-       */
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -2449,7 +2813,8 @@ TclGenExpatStartNamespaceDeclHandler(userData, prefix, uri)
  *
  * TclGenExpatEndNamespaceDeclHandler --
  *
- *	Called by expat for each end tag.
+ *	Called by expat for the end of scope for any namespace (and
+ *	after the handler for the according element tag.
  *
  * Results:
  *	None.
@@ -2461,10 +2826,10 @@ TclGenExpatStartNamespaceDeclHandler(userData, prefix, uri)
  */
 
 static void
-TclGenExpatEndNamespaceDeclHandler(userData, prefix)
-     void       *userData;
-     CONST char *prefix;
-{
+TclGenExpatEndNamespaceDeclHandler(
+    void       *userData,
+    const char *prefix
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -2480,16 +2845,6 @@ TclGenExpatEndNamespaceDeclHandler(userData, prefix)
 
       switch (activeTclHandlerSet->status) {
       case TCL_CONTINUE:
-          /*
-           * We're currently skipping elements looking for the
-           * end of the currently open element.
-           */
-
-          if (!--(activeTclHandlerSet->continueCount)) {
-              activeTclHandlerSet->status = TCL_OK;
-          }
-          goto nextTcl;
-          break;
       case TCL_BREAK:
           goto nextTcl;
           break;
@@ -2510,17 +2865,8 @@ TclGenExpatEndNamespaceDeclHandler(userData, prefix)
       Tcl_Preserve((ClientData) expat->interp);
 
       Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)prefix, -1));
-
-      /*
-       * It would be desirable to be able to terminate parsing
-       * if the return result is TCL_ERROR or TCL_BREAK.
-       */
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* if TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -2556,10 +2902,10 @@ TclGenExpatEndNamespaceDeclHandler(userData, prefix)
  */
 
 static int
-TclExpatCheckWhiteData (pc, len)
-     char         *pc;
-     int           len;
-{
+TclExpatCheckWhiteData (
+    char         *pc,
+    domLength     len
+) {
     for (; len > 0; len--, pc++) {
         if ( (*pc != ' ')  &&
              (*pc != '\t') &&
@@ -2589,11 +2935,11 @@ TclExpatCheckWhiteData (pc, len)
  */
 
 static void
-TclGenExpatCharacterDataHandler(userData, s, len)
-     void *userData;
-     CONST char *s;
-     int len;
-{
+TclGenExpatCharacterDataHandler(
+    void *userData,
+    const char *s,
+    int len
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
 
   if (expat->status != TCL_OK) {
@@ -2603,6 +2949,13 @@ TclGenExpatCharacterDataHandler(userData, s, len)
   if (!expat->cdata) {
       expat->cdata = Tcl_NewObj();
       Tcl_IncrRefCount (expat->cdata);
+      if (expat->keepTextStart) {
+          if (!expat->cdataStartLine) {
+              expat->cdataStartLine = (domLength)XML_GetCurrentLineNumber (expat->parser);
+              expat->cdataStartColumn = (domLength)XML_GetCurrentColumnNumber (expat->parser);
+              expat->cdataStartByteIndex = (domLength)XML_GetCurrentByteIndex (expat->parser);
+          }
+      }
   }
   Tcl_AppendToObj (expat->cdata, s, len);
   return;
@@ -2626,10 +2979,11 @@ TclGenExpatCharacterDataHandler(userData, s, len)
  */
 
 static void
-TclExpatDispatchPCDATA(expat)
-     TclGenExpatInfo *expat;
-{
-  int len, result, onlyWhiteSpace = 0;
+TclExpatDispatchPCDATA(
+    TclGenExpatInfo *expat
+) {
+  int result, onlyWhiteSpace = 0;
+  domLength len;
   Tcl_Obj *vector[2];
   TclHandlerSet *activeTclHandlerSet;
   CHandlerSet *activeCHandlerSet;
@@ -2692,17 +3046,8 @@ TclExpatDispatchPCDATA(expat)
 
           Tcl_ListObjAppendElement(expat->interp, cmdPtr,
                                    Tcl_NewStringObj((char *)s, len));
-
-          /*
-           * It would be desirable to be able to terminate parsing
-           * if the return result is TCL_ERROR or TCL_BREAK.
-           */
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-          result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
           result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                                  TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
           Tcl_DecrRefCount(cmdPtr);
           Tcl_Release((ClientData) expat->interp);
@@ -2726,8 +3071,18 @@ TclExpatDispatchPCDATA(expat)
       }
       activeCHandlerSet = activeCHandlerSet->nextHandlerSet;
   }
+  
+#ifndef TDOM_NO_SCHEMA
+  if (expat->sdata) {
+      if (tDOM_probeText (expat->interp, expat->sdata, s,
+                     expat->needWSCheck ? &onlyWhiteSpace : NULL) != TCL_OK) {
+          TclExpatHandlerResult (expat, NULL, TCL_ERROR);
+      }
+  }
+#endif
   Tcl_DecrRefCount (expat->cdata);
-  expat->cdata = 0;
+  expat->cdata = NULL;
+  expat->cdataStartLine = 0;
   return;
 }
 
@@ -2749,11 +3104,11 @@ TclExpatDispatchPCDATA(expat)
  */
 
 static void
-TclGenExpatProcessingInstructionHandler(userData, target, data)
-     void *userData;
-     CONST char *target;
-     CONST char *data;
-{
+TclGenExpatProcessingInstructionHandler(
+    void *userData,
+    const char *target,
+    const char *data
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -2790,19 +3145,10 @@ TclGenExpatProcessingInstructionHandler(userData, target, data)
       Tcl_IncrRefCount(cmdPtr);
       Tcl_Preserve((ClientData) expat->interp);
 
-      Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)target, strlen(target)));
-      Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)data, strlen(data)));
-
-      /*
-       * It would be desirable to be able to terminate parsing
-       * if the return result is TCL_ERROR or TCL_BREAK.
-       */
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
+      Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)target, (domLength)strlen(target)));
+      Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)data, (domLength)strlen(data)));
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* if TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -2840,11 +3186,11 @@ TclGenExpatProcessingInstructionHandler(userData, target, data)
  */
 
 static void
-TclGenExpatDefaultHandler(userData, s, len)
-     void *userData;
-     CONST char *s;
-     int len;
-{
+TclGenExpatDefaultHandler(
+    void *userData,
+    const char *s,
+    int len
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -2882,17 +3228,8 @@ TclGenExpatDefaultHandler(userData, s, len)
       Tcl_Preserve((ClientData) expat->interp);
 
       Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)s, len));
-
-      /*
-       * It would be desirable to be able to terminate parsing
-       * if the return result is TCL_ERROR or TCL_BREAK.
-       */
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* if TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -2931,17 +3268,17 @@ TclGenExpatDefaultHandler(userData, s, len)
  */
 
 static void
-TclGenExpatEntityDeclHandler(userData, entityname, is_param, value, length, base, systemId, publicId, notationName)
-     void *userData;
-     CONST char *entityname;
-     int         is_param;
-     CONST char *value;
-     int         length;
-     CONST char *base;
-     CONST char *systemId;
-     CONST char *publicId;
-     CONST char *notationName;
-{
+TclGenExpatEntityDeclHandler(
+    void *userData,
+    const char *entityname,
+    int         is_param,
+    const char *value,
+    int         length,
+    const char *base,
+    const char *systemId,
+    const char *publicId,
+    const char *notationName
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -2978,7 +3315,7 @@ TclGenExpatEntityDeclHandler(userData, entityname, is_param, value, length, base
       Tcl_IncrRefCount(cmdPtr);
       Tcl_Preserve((ClientData) expat->interp);
 
-      Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)entityname, strlen(entityname)));
+      Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)entityname, (domLength)strlen(entityname)));
       Tcl_ListObjAppendElement (expat->interp, cmdPtr, Tcl_NewIntObj (is_param));
       if (value == NULL) {
           Tcl_ListObjAppendElement (expat->interp, cmdPtr, Tcl_NewListObj (0, NULL));
@@ -2990,34 +3327,25 @@ TclGenExpatEntityDeclHandler(userData, entityname, is_param, value, length, base
           Tcl_ListObjAppendElement (expat->interp, cmdPtr, Tcl_NewListObj (0, NULL));
       }
       else {
-          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)base, strlen(base)));
+          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)base, (domLength)strlen(base)));
       }
       if (systemId == NULL) {
           Tcl_ListObjAppendElement (expat->interp, cmdPtr, Tcl_NewListObj (0, NULL));
       } else {
-          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)systemId, strlen(systemId)));
+          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)systemId, (domLength)strlen(systemId)));
       }
       if (publicId == NULL) {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewListObj(0, NULL));
       } else {
-          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)publicId, strlen(publicId)));
+          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)publicId, (domLength)strlen(publicId)));
       }
       if (notationName == NULL) {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewListObj(0, NULL));
       } else {
-          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)notationName, strlen(notationName)));
+          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)notationName, (domLength)strlen(notationName)));
       }
-
-      /*
-       * It would be desirable to be able to terminate parsing
-       * if the return result is TCL_ERROR or TCL_BREAK.
-       */
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr,
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* if TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -3057,13 +3385,13 @@ TclGenExpatEntityDeclHandler(userData, entityname, is_param, value, length, base
  */
 
 static void
-TclGenExpatNotationDeclHandler(userData, notationName, base, systemId, publicId)
-     void *userData;
-     CONST char *notationName;
-     CONST char *base;
-     CONST char *systemId;
-     CONST char *publicId;
-{
+TclGenExpatNotationDeclHandler(
+    void *userData,
+    const char *notationName,
+    const char *base,
+    const char *systemId,
+    const char *publicId
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -3099,29 +3427,20 @@ TclGenExpatNotationDeclHandler(userData, notationName, base, systemId, publicId)
       Tcl_IncrRefCount(cmdPtr);
       Tcl_Preserve((ClientData) expat->interp);
 
-      Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)notationName, strlen(notationName)));
-      Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)base, strlen(base)));
+      Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)notationName, (domLength)strlen(notationName)));
+      Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)base, (domLength)strlen(base)));
       if (systemId == NULL) {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewListObj(0, NULL));
       } else {
-          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)systemId, strlen(systemId)));
+          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)systemId, (domLength)strlen(systemId)));
       }
       if (publicId == NULL) {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewListObj(0, NULL));
       } else {
-          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)publicId, strlen(publicId)));
+          Tcl_ListObjAppendElement(expat->interp, cmdPtr, Tcl_NewStringObj((char *)publicId, (domLength)strlen(publicId)));
       }
-
-      /*
-       * It would be desirable to be able to terminate parsing
-       * if the return result is TCL_ERROR or TCL_BREAK.
-       */
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* if TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -3161,11 +3480,11 @@ TclGenExpatNotationDeclHandler(userData, notationName, base, systemId, publicId)
  */
 
 static int
-TclGenExpatUnknownEncodingHandler(encodingHandlerData, name, info)
-     void *encodingHandlerData;
-     CONST char *name;
-     XML_Encoding *info;
-{
+TclGenExpatUnknownEncodingHandler(
+    void *encodingHandlerData,
+    const char *name,
+    XML_Encoding *info
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) encodingHandlerData;
   CHandlerSet *activeCHandlerSet;
 
@@ -3207,17 +3526,17 @@ TclGenExpatUnknownEncodingHandler(encodingHandlerData, name, info)
  *----------------------------------------------------------------------------
  */
 static int
-TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
-                                    publicId)
-     XML_Parser parser;
-     CONST char *openEntityNames;
-     CONST char *base;
-     CONST char *systemId;
-     CONST char *publicId;
-{
+TclGenExpatExternalEntityRefHandler(
+    XML_Parser parser,
+    const char *openEntityNames,
+    const char *base,
+    const char *systemId,
+    const char *publicId
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) XML_GetUserData(parser);
   Tcl_Obj *cmdPtr, *resultObj, *resultTypeObj, *extbaseObj, *dataObj;
-  int result, mode, done, fd, tclLen;
+  int result, mode, done, fd;
+  domLength tclLen;
   size_t len;
   TclHandlerSet *activeTclHandlerSet;
   CHandlerSet *activeCHandlerSet;
@@ -3258,7 +3577,7 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
 
       if (base) {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr,
-	      Tcl_NewStringObj((char *)base, strlen(base)));
+	      Tcl_NewStringObj((char *)base, (domLength)strlen(base)));
       } else {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr,
 	      Tcl_NewStringObj("", 0));
@@ -3266,7 +3585,7 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
 
       if (systemId) {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr,
-              Tcl_NewStringObj((char *)systemId, strlen(systemId)));
+              Tcl_NewStringObj((char *)systemId, (domLength)strlen(systemId)));
       } else {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr,
               Tcl_NewStringObj("", 0));
@@ -3274,18 +3593,14 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
 
       if (publicId) {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr,
-	      Tcl_NewStringObj((char *)publicId, strlen(publicId)));
+	      Tcl_NewStringObj((char *)publicId, (domLength)strlen(publicId)));
       } else {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr,
 	      Tcl_NewStringObj("", 0));
       }
 
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -3366,7 +3681,15 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
       dataStr = Tcl_GetStringFromObj (dataObj, &tclLen);
       switch (inputType) {
       case EXPAT_INPUT_STRING:
-          result = XML_Parse (extparser, dataStr, tclLen, 1);
+          do {
+              done = (tclLen < TDOM_PCS);
+              result = XML_Parse(extparser, dataStr,
+                                 (int)(done ? tclLen : TDOM_PCS), done);
+              if (!done) {
+                  dataStr += TDOM_PCS;
+                  tclLen -= TDOM_PCS;
+              }
+          } while (!done && result == XML_STATUS_OK);
           break;
 
       case EXPAT_INPUT_CHANNEL:
@@ -3391,10 +3714,8 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
           do {
               len = Tcl_Read (chan, buf, sizeof (buf));
               done = len < sizeof (buf);
-              if (!XML_Parse (extparser, buf, len, done)) {
-                  result = 0;
-                  break;
-              }
+              result = XML_Parse (extparser, buf, (int)len, done);
+              if (result != XML_STATUS_OK) break;
           } while (!done);
           Tcl_UnregisterChannel (expat->interp, chan);
           break;
@@ -3414,8 +3735,8 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
           }
           result = 1;
           for (;;) {
-              int nread;
-              char *fbuf = XML_GetBuffer (extparser, READ_SIZE);
+              size_t nread;
+              char *fbuf = XML_GetBuffer (extparser, TDOM_EXPAT_READ_SIZE);
               if (!fbuf) {
                   close (fd);
                   Tcl_ResetResult (expat->interp);
@@ -3424,7 +3745,7 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
                                          ERROR_IN_EXTREFHANDLER);
                   return 0;
               }
-              nread = read(fd, fbuf, READ_SIZE);
+              nread = read(fd, fbuf, TDOM_EXPAT_READ_SIZE);
               if (nread < 0) {
                   close (fd);
                   Tcl_ResetResult (expat->interp);
@@ -3435,13 +3756,9 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
                                          ERROR_IN_EXTREFHANDLER);
                   return 0;
               }
-              if (!XML_ParseBuffer (extparser, nread, nread == 0)) {
+              result = XML_ParseBuffer (extparser, (int)nread, nread == 0);
+              if (result != XML_STATUS_OK || !nread) {
                   close (fd);
-                  result = 0;
-                  break;
-              }
-              if (nread == 0) {
-                  close(fd);
                   break;
               }
           }
@@ -3451,12 +3768,14 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
       Tcl_DecrRefCount (resultObj);
       if (!result) {
           Tcl_ResetResult (expat->interp);
-          sprintf(s, "%ld", XML_GetCurrentLineNumber(extparser));
+          sprintf(s, "%" TDOM_LS_MODIFIER "d",
+                  XML_GetCurrentLineNumber(extparser));
           Tcl_AppendResult(expat->interp, "Not wellformed error \"",
                            XML_ErrorString(XML_GetErrorCode(extparser)),
                            "\" while parsing external entity: \n\t",
                            systemId, "\nat line ", s, " character ", NULL);
-          sprintf(s, "%ld", XML_GetCurrentColumnNumber(extparser));
+          sprintf(s, "%" TDOM_LS_MODIFIER "d",
+                  XML_GetCurrentColumnNumber(extparser));
           Tcl_AppendResult(expat->interp, s, NULL);
           XML_ParserFree (extparser);
           expat->parser = oldparser;
@@ -3467,7 +3786,7 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
       
       /* The last node in the external entity may be a text node. To call 
          TclExpatDispatchPCDATA, before switching back to the old parser
-         ensures, that that last text node has the right base URI. */
+         ensures, that last text node has the right base URI. */
       TclExpatDispatchPCDATA(expat);
 
       XML_ParserFree (extparser);
@@ -3512,7 +3831,7 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
   }
   Tcl_AppendResult (expat->interp, "The -externalentitycommand script has",
                     " to return a Tcl list with 3 elements.\n",
-                    "Synatx: {string|channel|filename <baseurl> <data>}\n",
+                    "Syntax: {string|channel|filename <baseurl> <data>}\n",
                     NULL);
   TclExpatHandlerResult (expat, activeTclHandlerSet,
                          ERROR_IN_EXTREFHANDLER);
@@ -3536,10 +3855,10 @@ TclGenExpatExternalEntityRefHandler(parser, openEntityNames, base, systemId,
  *----------------------------------------------------------------------------
  */
 static void
-TclGenExpatCommentHandler(userData, data)
-    void *userData;
-    const char *data;
-{
+TclGenExpatCommentHandler(
+    void *userData,
+    const char *data
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -3574,14 +3893,10 @@ TclGenExpatCommentHandler(userData, data)
       Tcl_Preserve((ClientData) expat->interp);
 
       Tcl_ListObjAppendElement(expat->interp, cmdPtr,
-                               Tcl_NewStringObj((char *)data, strlen(data)));
+                               Tcl_NewStringObj((char *)data, (domLength)strlen(data)));
 
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -3620,9 +3935,9 @@ TclGenExpatCommentHandler(userData, data)
  *----------------------------------------------------------------------------
  */
 static int
-TclGenExpatNotStandaloneHandler(userData)
-    void *userData;
-{
+TclGenExpatNotStandaloneHandler(
+    void *userData
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -3655,12 +3970,8 @@ TclGenExpatNotStandaloneHandler(userData)
       Tcl_IncrRefCount(cmdPtr);
       Tcl_Preserve((ClientData) expat->interp);
 
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -3697,9 +4008,9 @@ TclGenExpatNotStandaloneHandler(userData)
  *----------------------------------------------------------------------------
  */
 static void
-TclGenExpatStartCdataSectionHandler(userData)
-    void *userData;
-{
+TclGenExpatStartCdataSectionHandler(
+    void *userData
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -3735,12 +4046,8 @@ TclGenExpatStartCdataSectionHandler(userData)
       Tcl_IncrRefCount(cmdPtr);
       Tcl_Preserve((ClientData) expat->interp);
 
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -3777,9 +4084,9 @@ TclGenExpatStartCdataSectionHandler(userData)
  *----------------------------------------------------------------------------
  */
 static void
-TclGenExpatEndCdataSectionHandler(userData)
-    void *userData;
-{
+TclGenExpatEndCdataSectionHandler(
+    void *userData
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -3812,12 +4119,8 @@ TclGenExpatEndCdataSectionHandler(userData)
       Tcl_IncrRefCount(cmdPtr);
       Tcl_Preserve((ClientData) expat->interp);
 
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -3839,11 +4142,11 @@ TclGenExpatEndCdataSectionHandler(userData)
 
 
 static void
-generateModel (interp, rep, model)
-    Tcl_Interp  *interp;
-    Tcl_Obj     *rep;
-    XML_Content *model;
-{
+generateModel (
+	       Tcl_Interp  *interp,
+	       Tcl_Obj     *rep,
+	       XML_Content *model
+) {
     Tcl_Obj *cp, *detail;
     unsigned int      i;
 
@@ -3921,11 +4224,11 @@ generateModel (interp, rep, model)
  */
 
 static void
-TclGenExpatElementDeclHandler(userData, name, model)
-    void *userData;
-    const XML_Char *name;
-    XML_Content *model;
-{
+TclGenExpatElementDeclHandler(
+    void *userData,
+    const XML_Char *name,
+    XML_Content *model
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   Tcl_Obj *content;
@@ -3965,7 +4268,7 @@ TclGenExpatElementDeclHandler(userData, name, model)
       cmdPtr = Tcl_DuplicateObj(activeTclHandlerSet->elementDeclCommand);
       Tcl_IncrRefCount(cmdPtr);
       Tcl_ListObjAppendElement(expat->interp, cmdPtr,
-                               Tcl_NewStringObj((char *)name, strlen(name)));
+                               Tcl_NewStringObj((char *)name, (domLength)strlen(name)));
 
 
       content = Tcl_NewListObj (0, NULL);
@@ -3973,12 +4276,8 @@ TclGenExpatElementDeclHandler(userData, name, model)
 
       Tcl_ListObjAppendElement(expat->interp, cmdPtr, content);
 
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
 
       Tcl_DecrRefCount(cmdPtr);
 
@@ -4016,14 +4315,14 @@ TclGenExpatElementDeclHandler(userData, name, model)
  */
 
 static void
-TclGenExpatAttlistDeclHandler(userData, elname, name, type, dflt, isrequired)
-    void           *userData;
-    const XML_Char *elname;
-    const XML_Char *name;
-    const XML_Char *type;
-    const XML_Char *dflt;
-    int             isrequired;
-{
+TclGenExpatAttlistDeclHandler(
+    void           *userData,
+    const XML_Char *elname,
+    const XML_Char *name,
+    const XML_Char *type,
+    const XML_Char *dflt,
+    int             isrequired
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -4058,28 +4357,24 @@ TclGenExpatAttlistDeclHandler(userData, elname, name, type, dflt, isrequired)
       Tcl_Preserve((ClientData) expat->interp);
 
       Tcl_ListObjAppendElement(expat->interp, cmdPtr,
-                               Tcl_NewStringObj((char *)elname, strlen (elname)));
+                               Tcl_NewStringObj((char *)elname, (domLength)strlen (elname)));
       Tcl_ListObjAppendElement(expat->interp, cmdPtr,
-                               Tcl_NewStringObj((char *)name, strlen (name)));
+                               Tcl_NewStringObj((char *)name, (domLength)strlen (name)));
       Tcl_ListObjAppendElement(expat->interp, cmdPtr,
-                               Tcl_NewStringObj((char *)type, strlen (type)));
+                               Tcl_NewStringObj((char *)type, (domLength)strlen (type)));
       if (!dflt) {
           Tcl_ListObjAppendElement (expat->interp, cmdPtr,
                                     Tcl_NewStringObj ("", 0));
       }
       else {
           Tcl_ListObjAppendElement (expat->interp, cmdPtr,
-                                    Tcl_NewStringObj ((char*)dflt, strlen (dflt)));
+                                    Tcl_NewStringObj ((char*)dflt, (domLength)strlen (dflt)));
       }
       Tcl_ListObjAppendElement (expat->interp, cmdPtr,
                                 Tcl_NewIntObj (isrequired));
 
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
       
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -4118,13 +4413,13 @@ TclGenExpatAttlistDeclHandler(userData, elname, name, type, dflt, isrequired)
  */
 
 static void
-TclGenExpatStartDoctypeDeclHandler(userData, doctypeName, sysid, pubid, has_internal_subset)
-    void *userData;
-    const XML_Char *doctypeName;
-    const XML_Char *sysid;
-    const XML_Char *pubid;
-    int   has_internal_subset;
-{
+TclGenExpatStartDoctypeDeclHandler(
+    void *userData,
+    const XML_Char *doctypeName,
+    const XML_Char *sysid,
+    const XML_Char *pubid,
+    int   has_internal_subset
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -4159,17 +4454,17 @@ TclGenExpatStartDoctypeDeclHandler(userData, doctypeName, sysid, pubid, has_inte
       Tcl_Preserve((ClientData) expat->interp);
 
       Tcl_ListObjAppendElement(expat->interp, cmdPtr,
-          Tcl_NewStringObj((char *)doctypeName, strlen(doctypeName)));
+          Tcl_NewStringObj((char *)doctypeName, (domLength)strlen(doctypeName)));
       if (sysid != NULL) {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr,
-                               Tcl_NewStringObj((char *)sysid, strlen(sysid)));
+                               Tcl_NewStringObj((char *)sysid, (domLength)strlen(sysid)));
       } else {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr,
                                Tcl_NewStringObj("NULL", 4));
       }
       if (pubid != NULL) {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr,
-                               Tcl_NewStringObj((char *)pubid, strlen(sysid)));
+                               Tcl_NewStringObj((char *)pubid, (domLength)strlen(sysid)));
       } else {
           Tcl_ListObjAppendElement(expat->interp, cmdPtr,
                                Tcl_NewStringObj("NULL", 4));
@@ -4177,12 +4472,8 @@ TclGenExpatStartDoctypeDeclHandler(userData, doctypeName, sysid, pubid, has_inte
       Tcl_ListObjAppendElement(expat->interp, cmdPtr,
                            Tcl_NewIntObj(has_internal_subset));
 
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
       
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -4222,9 +4513,9 @@ TclGenExpatStartDoctypeDeclHandler(userData, doctypeName, sysid, pubid, has_inte
  */
 
 static void
-TclGenExpatEndDoctypeDeclHandler(userData)
-    void *userData;
-{
+TclGenExpatEndDoctypeDeclHandler(
+    void *userData
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
   Tcl_Obj *cmdPtr;
   int result;
@@ -4258,12 +4549,8 @@ TclGenExpatEndDoctypeDeclHandler(userData)
       Tcl_IncrRefCount(cmdPtr);
       Tcl_Preserve((ClientData) expat->interp);
 
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj(expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
       
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -4311,12 +4598,12 @@ TclGenExpatEndDoctypeDeclHandler(userData)
  */
 
 static void
-TclGenExpatXmlDeclHandler (userData, version, encoding, standalone)
-    void *userData;
-    const char *version;
-    const char *encoding;
-    int   standalone;
-{
+TclGenExpatXmlDeclHandler (
+    void *userData,
+    const char *version,
+    const char *encoding,
+    int   standalone
+) {
     TclGenExpatInfo *expat = (TclGenExpatInfo *) userData;
     Tcl_Obj *cmdPtr;
     int result;
@@ -4360,12 +4647,8 @@ TclGenExpatXmlDeclHandler (userData, version, encoding, standalone)
                                     Tcl_NewBooleanObj (standalone));
       }
 
-#if (TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0)
-      result = Tcl_GlobalEvalObj (expat->interp, cmdPtr);
-#else
       result = Tcl_EvalObjEx(expat->interp, cmdPtr, 
                              TCL_EVAL_GLOBAL | TCL_EVAL_DIRECT);
-#endif /* TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION == 0 */
       
       Tcl_DecrRefCount(cmdPtr);
       Tcl_Release((ClientData) expat->interp);
@@ -4404,9 +4687,9 @@ TclGenExpatXmlDeclHandler (userData, version, encoding, standalone)
  */
 
 static void
-TclExpatDeleteCmd(clientData)
-     ClientData clientData;
-{
+TclExpatDeleteCmd(
+    ClientData clientData
+) {
   TclGenExpatInfo *expat = (TclGenExpatInfo *) clientData;
   TclHandlerSet *activeTclHandlerSet, *tmpTclHandlerSet;
   CHandlerSet *activeCHandlerSet, *tmpCHandlerSet;
@@ -4513,12 +4796,11 @@ TclExpatDeleteCmd(clientData)
 
 
 int
-CheckExpatParserObj (interp, nameObj)
-    Tcl_Interp *interp;
-    Tcl_Obj *CONST nameObj;
-{
+CheckExpatParserObj (
+    Tcl_Interp *interp,
+    Tcl_Obj *const nameObj
+) {
     Tcl_CmdInfo info;
-
 
     if (!Tcl_GetCommandInfo (interp, Tcl_GetString(nameObj), &info)) {
         return 0;
@@ -4530,11 +4812,11 @@ CheckExpatParserObj (interp, nameObj)
 }
 
 int
-CHandlerSetInstall (interp, expatObj, handlerSet)
-    Tcl_Interp *interp;
-    Tcl_Obj *CONST expatObj;
-    CHandlerSet *handlerSet;
-{
+CHandlerSetInstall (
+    Tcl_Interp *interp,
+    Tcl_Obj *const expatObj,
+    CHandlerSet *handlerSet
+) {
     Tcl_CmdInfo info;
     TclGenExpatInfo *expat;
     CHandlerSet *activeCHandlerSet;
@@ -4551,8 +4833,7 @@ CHandlerSetInstall (interp, expatObj, handlerSet)
             }
             if (activeCHandlerSet->nextHandlerSet == NULL) {
                 break;
-            }
-            else {
+            } else {
                 activeCHandlerSet = activeCHandlerSet->nextHandlerSet;
             }
         }
@@ -4568,11 +4849,11 @@ CHandlerSetInstall (interp, expatObj, handlerSet)
 }
 
 int
-CHandlerSetRemove (interp, expatObj, handlerSetName)
-    Tcl_Interp *interp;
-    Tcl_Obj *CONST expatObj;
-    char *handlerSetName;
-{
+CHandlerSetRemove (
+    Tcl_Interp *interp,
+    Tcl_Obj *const expatObj,
+    char *handlerSetName
+) {
     Tcl_CmdInfo info;
     TclGenExpatInfo *expat;
     CHandlerSet *activeCHandlerSet, *parentHandlerSet = NULL;
@@ -4608,11 +4889,11 @@ CHandlerSetRemove (interp, expatObj, handlerSetName)
 }
 
 CHandlerSet *
-CHandlerSetGet (interp, expatObj, handlerSetName)
-    Tcl_Interp *interp;
-    Tcl_Obj *CONST expatObj;
-    char *handlerSetName;
-{
+CHandlerSetGet (
+    Tcl_Interp *interp,
+    Tcl_Obj *const expatObj,
+    char *handlerSetName
+) {
     Tcl_CmdInfo info;
     TclGenExpatInfo *expat;
     CHandlerSet *activeCHandlerSet;
@@ -4635,11 +4916,11 @@ CHandlerSetGet (interp, expatObj, handlerSetName)
 }
 
 void *
-CHandlerSetGetUserData (interp, expatObj, handlerSetName)
-    Tcl_Interp *interp;
-    Tcl_Obj *CONST expatObj;
-    char *handlerSetName;
-{
+CHandlerSetGetUserData (
+    Tcl_Interp *interp,
+    Tcl_Obj *const expatObj,
+    char *handlerSetName
+) {
     Tcl_CmdInfo info;
     TclGenExpatInfo *expat;
     CHandlerSet *activeCHandlerSet;
@@ -4662,10 +4943,10 @@ CHandlerSetGetUserData (interp, expatObj, handlerSetName)
 }
 
 TclGenExpatInfo *
-GetExpatInfo (interp, expatObj)
-    Tcl_Interp *interp;
-    Tcl_Obj *CONST expatObj;
-{
+GetExpatInfo (
+    Tcl_Interp *interp,
+    Tcl_Obj *const expatObj
+) {
     Tcl_CmdInfo info;
     if (!Tcl_GetCommandInfo (interp, Tcl_GetString(expatObj), &info)) {
         return NULL;

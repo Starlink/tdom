@@ -2,14 +2,11 @@
 |   Copyright (c) 1999 Jochen Loewer (loewerj@hotmail.com)
 +-----------------------------------------------------------------------------
 |
-|   $Id: tdominit.c,v 1.16 2005/08/25 22:59:49 rolf Exp $
-|
-|
 |   A DOM implementation for Tcl using James Clark's expat XML parser
 | 
 |
 |   The contents of this file are subject to the Mozilla Public License
-|   Version 1.1 (the "License"); you may not use this file except in
+|   Version 2.0 (the "License"); you may not use this file except in
 |   compliance with the License. You may obtain a copy of the License at
 |   http://www.mozilla.org/MPL/
 |
@@ -38,12 +35,20 @@
 |   Includes
 |
 \---------------------------------------------------------------------------*/
-#include <tcl.h>
-#include <dom.h>
 #include <tdom.h>
 #include <tcldom.h>
+#include <tclpull.h>
+#include <schema.h>
+#include <nodecmd.h>
 
 extern TdomStubs tdomStubs;
+
+#if TCL_MAJOR_VERSION == 8
+# define STUB_VERSION "8.5"
+#else
+# define STUB_VERSION "9.0"
+#endif
+
 
 /*
  *----------------------------------------------------------------------------
@@ -61,15 +66,17 @@ extern TdomStubs tdomStubs;
  *----------------------------------------------------------------------------
  */
 
-int
-Tdom_Init (interp)
-     Tcl_Interp *interp; /* Interpreter to initialize. */
-{
-
+EXTERN int
+Tdom_Init (
+     Tcl_Interp *interp /* Interpreter to initialize. */
+) {
+        
 #ifdef USE_TCL_STUBS
-    Tcl_InitStubs(interp, "8", 0);
+    if (Tcl_InitStubs(interp, STUB_VERSION, 0) == NULL) {
+        return TCL_ERROR;
+    }
 #endif
-
+        
     domModuleInitialize();
 
 #ifdef TCL_THREADS
@@ -90,6 +97,19 @@ Tdom_Init (interp)
     Tcl_CreateObjCommand(interp, "expat",       TclExpatObjCmd, NULL, NULL );
     Tcl_CreateObjCommand(interp, "xml::parser", TclExpatObjCmd, NULL, NULL );
 #endif
+
+#ifndef TDOM_NO_PULL
+    Tcl_CreateObjCommand(interp, "tdom::pullparser", tDOM_PullParserCmd, NULL, NULL );    
+#endif
+
+    Tcl_CreateObjCommand(interp, "tdom::fsnewNode", tDOM_fsnewNodeCmd, NULL, NULL );    
+    Tcl_CreateObjCommand(interp, "tdom::fsinsertNode", tDOM_fsinsertNodeCmd, NULL, NULL );    
+
+    nodecmd_init(interp);
+
+#ifndef TDOM_NO_SCHEMA
+    tDOM_SchemaInit (interp);
+#endif
     
 #ifdef USE_TCL_STUBS
     Tcl_PkgProvideEx(interp, PACKAGE_NAME, PACKAGE_VERSION, 
@@ -101,10 +121,10 @@ Tdom_Init (interp)
     return TCL_OK;
 }
 
-int
-Tdom_SafeInit (interp)
-     Tcl_Interp *interp;
-{
+EXTERN int
+Tdom_SafeInit (
+     Tcl_Interp *interp
+) {
     return Tdom_Init (interp);
 }
 

@@ -2,14 +2,11 @@
 |   Copyright (c) 1999 Jochen Loewer (loewerj@hotmail.com)
 +-----------------------------------------------------------------------------
 |
-|   $Id: tcldom.c,v 1.113 2007/12/25 23:19:02 rolf Exp $
-|
-|
 |   A DOM implementation for Tcl using James Clark's expat XML parser
 |
 |
 |   The contents of this file are subject to the Mozilla Public License
-|   Version 1.1 (the "License"); you may not use this file except in
+|   Version 2.0 (the "License"); you may not use this file except in
 |   compliance with the License. You may obtain a copy of the License at
 |   http://www.mozilla.org/MPL/
 |
@@ -42,16 +39,18 @@
 |
 \---------------------------------------------------------------------------*/
 #include <tcl.h>
-#include <stdlib.h>
-#include <string.h>
-#include <ctype.h>
 #include <dom.h>
 #include <domxpath.h>
 #include <domxslt.h>
 #include <xmlsimple.h>
+#include <domjson.h>
 #include <domhtml.h>
+#include <domhtml5.h>
 #include <nodecmd.h>
 #include <tcldom.h>
+#include <schema.h>
+#include <versionhash.h>
+#include <float.h>
 
 /* #define DEBUG */
 /*----------------------------------------------------------------------------
@@ -64,6 +63,9 @@
 # define DBG(x) 
 #endif
 
+#ifndef C14N_ATTR_SORT_SIZE_INIT
+#  define C14N_ATTR_SORT_SIZE_INIT 8
+#endif
 
 /*----------------------------------------------------------------------------
 |   Macros
@@ -75,15 +77,28 @@
 #define XP_FSIBLING      3
 #define XP_PSIBLING      4
 
-#define MAX_REWRITE_ARGS 50
+#ifndef MAX_REWRITE_ARGS
+# define MAX_REWRITE_ARGS 50
+#endif
+#ifndef MAX_XPATH_FUNC_NAME
+# define MAX_XPATH_FUNC_NAME 200
+#endif
+
+#define MAX_XSLT_APPLY_DEPTH 3000
 
 #define SetResult(str) Tcl_ResetResult(interp); \
                      Tcl_SetStringObj(Tcl_GetObjResult(interp), (str), -1)
 
-#define SetIntResult(i) Tcl_ResetResult(interp); \
-                     Tcl_SetIntObj(Tcl_GetObjResult(interp), (i))
+#define SetResult3(str1,str2,str3) Tcl_ResetResult(interp);     \
+                     Tcl_AppendResult(interp, (str1), (str2), (str3), NULL)
+
+#define SetIntResult(i) Tcl_ResetResult(interp);                        \
+                     Tcl_SetDomLengthObj(Tcl_GetObjResult(interp), (i))
                      
-#define SetDoubleResult(d) Tcl_ResetResult(interp); \
+#define SetLongResult(i) Tcl_ResetResult(interp);                        \
+                     Tcl_SetLongObj(Tcl_GetObjResult(interp), (i))
+
+#define SetDoubleResult(d) Tcl_ResetResult(interp);                     \
                      Tcl_SetDoubleObj(Tcl_GetObjResult(interp), (d))
 
 #define SetBooleanResult(i) Tcl_ResetResult(interp); \
@@ -102,258 +117,100 @@
                          return TCL_ERROR; \
                      }
 #define CheckName(interp, name, errText, isFQ) \
-                     if (!TSD(dontCheckName)) { \
+                     if (!TcldomDATA(dontCheckName)) { \
                          if (!tcldom_nameCheck(interp, name, errText, isFQ)) {\
                              return TCL_ERROR; \
                          } \
                      }
 
 #define CheckPIName(interp, name) \
-                     if (!TSD(dontCheckName)) { \
+                     if (!TcldomDATA(dontCheckName)) { \
                          if (!tcldom_PINameCheck(interp, name)) {\
                              return TCL_ERROR; \
                          } \
                      }
 
 #define CheckText(interp, text, errText) \
-                     if (!TSD(dontCheckCharData)) { \
+                     if (!TcldomDATA(dontCheckCharData)) { \
                          if (!tcldom_textCheck(interp, text, errText)) {\
                              return TCL_ERROR; \
                          } \
                      }
 
 #define CheckComment(interp, text) \
-                     if (!TSD(dontCheckCharData)) { \
+                     if (!TcldomDATA(dontCheckCharData)) { \
                          if (!tcldom_commentCheck(interp, text)) {\
                              return TCL_ERROR; \
                          } \
                      }
 
 #define CheckCDATA(interp, text) \
-                     if (!TSD(dontCheckCharData)) { \
+                     if (!TcldomDATA(dontCheckCharData)) { \
                          if (!tcldom_CDATACheck(interp, text)) {\
                              return TCL_ERROR; \
                          } \
                      }
 
 #define CheckPIValue(interp, text) \
-                     if (!TSD(dontCheckCharData)) { \
+                     if (!TcldomDATA(dontCheckCharData)) { \
                          if (!tcldom_PIValueCheck(interp, text)) {\
                              return TCL_ERROR; \
                          } \
                      }
 
-#if TclOnly8Bits
-#define writeChars(var,chan,buf,len)  (chan) ? \
-                     ((void)Tcl_Write ((chan), (buf), (len) )) : \
-                     (Tcl_AppendToObj ((var), (buf), (len) ));
-#else
 #define writeChars(var,chan,buf,len)  (chan) ? \
                      ((void)Tcl_WriteChars ((chan), (buf), (len) )) : \
                      (Tcl_AppendToObj ((var), (buf), (len) ));
-#endif
 
 #define DOM_CREATECMDMODE_AUTO 0
 #define DOM_CREATECMDMODE_CMDS 1
 #define DOM_CREATECMDMODE_TOKENS 2
 
-/*
- * Macro access to the interp errorLine member. Access to this removed
- * in Tcl 8.6.
- */
-#if TCL_MAJOR_VERSION == 8 && TCL_MINOR_VERSION < 6
-#define Tcl_GetErrorLine(interp) (interp->errorLine)
-#endif
+#define SERIALIZE_XML_DECLARATION 1
+#define SERIALIZE_DOCTYPE_DECLARATION 2
+#define SERIALIZE_FOR_ATTR 4 
+#define SERIALIZE_ESCAPE_NON_ASCII 8
+#define SERIALIZE_HTML_ENTITIES 16
+#define SERIALIZE_ESCAPE_ALL_QUOT 32
+#define SERIALIZE_NO_GT_ESCAPE 64
+#define SERIALIZE_NO_EMPTY_ELEMENT_TAG 128
+#define SERIALIZE_INDENT_WITH_TAB 256
+#define SERIALIZE_INDENT_ATTR_WITH_TAB 512
+#define SERIALIZE_ESCAPE_CR 1024
+#define SERIALIZE_ESCAPE_TAB 2048
 
 /*----------------------------------------------------------------------------
 |   Module Globals
 |
 \---------------------------------------------------------------------------*/
-#ifndef TCL_THREADS
-    static TEncoding *Encoding_to_8bit      = NULL;
-    static int        storeLineColumn       = 0;
-    static int        dontCreateObjCommands = 0;
-    static int        dontCheckCharData     = 0;
-    static int        dontCheckName         = 0;
-    static int        domCreateCmdMode      = 0;
-#   define TSD(x)     x
-#   define GetTcldomTSD()
-#else
-    typedef struct ThreadSpecificData {
-        TEncoding *Encoding_to_8bit;
-        int        storeLineColumn;
-        int        dontCreateObjCommands;
-        int        dontCheckCharData;
-        int        dontCheckName;
-        int        domCreateCmdMode;
-    } ThreadSpecificData;
-    static Tcl_ThreadDataKey dataKey;
+typedef struct TcldomData {
+    int        storeLineColumn;
+    int        dontCreateObjCommands;
+    int        dontCheckCharData;
+    int        dontCheckName;
+    int        domCreateCmdMode;
+} TcldomData;
+#define TcldomDATA(x)    tdPtr->x
+#define GetTcldomDATA    TcldomData *tdPtr = tcldom_getdata(interp)
+
+#ifdef TCL_THREADS
     static Tcl_HashTable     sharedDocs;
     static Tcl_Mutex         tableMutex;
     static int               tcldomInitialized;
-#   define TSD(x)            tsdPtr->x
-#   define GetTcldomTSD()  ThreadSpecificData *tsdPtr = \
-                                (ThreadSpecificData*)   \
-                                Tcl_GetThreadData(      \
-                                    &dataKey,           \
-                                    sizeof(ThreadSpecificData));
 #endif /* TCL_THREADS */
 
-static char dom_usage[] =
-    "Usage dom <subCommand> <args>, where subCommand can be:    \n"
-    "    parse ?-keepEmpties? ?-channel <channel> ?-baseurl <baseurl>?  \n"
-    "        ?-feedbackAfter <#Bytes>?                    \n"
-    "        ?-externalentitycommand <cmd>?               \n"
-    "        ?-useForeignDTD <boolean>?                   \n"
-    "        ?-paramentityparsing <none|always|standalone>\n"
-    "        ?-simple? ?-html? ?<xml>? ?<objVar>?         \n"
-    "    createDocument docElemName ?objVar?              \n"
-    "    createDocumentNS uri docElemName ?objVar?        \n"
-    "    createDocumentNode ?objVar?                      \n"
-    TDomThreaded(
-    "    attachDocument domDoc ?objVar?                   \n"
-    "    detachDocument domDoc                            \n"
-    )
-    "    createNodeCmd ?-returnNodeCmd? (element|comment|text|cdata|pi)Node cmdName \n"
-    "    setResultEncoding ?encodingName?                 \n"
-    "    setStoreLineColumn ?boolean?                     \n"
-    "    setNameCheck ?boolean?                           \n"
-    "    setTextCheck ?boolean?                           \n"
-    "    setObjectCommands ?(automatic|token|command)?    \n"
-    "    isCharData string                                \n"
-    "    isComment string                                 \n"
-    "    isCDATA string                                   \n"
-    "    isPIValue string                                 \n"
-    "    isName string                                    \n"
-    "    isQName string                                   \n"
-    "    isNCName string                                  \n"
-    "    isPIName string                                  \n"
-;
-
-static char doc_usage[] =
-    "Usage domDoc <method> <args>, where method can be:\n"
-    "    documentElement ?objVar?                \n"
-    "    getElementsByTagName name               \n"
-    "    getElementsByTagNameNS uri localname    \n"
-    "    createElement tagName ?objVar?          \n"
-    "    createElementNS uri tagName ?objVar?    \n"
-    "    createCDATASection data ?objVar?        \n"
-    "    createTextNode text ?objVar?            \n"
-    "    createComment text ?objVar?             \n"
-    "    createProcessingInstruction target data ?objVar? \n"
-    "    asXML ?-indent <none,0..8>? ?-channel <channel>? ?-escapeNonASCII? ?-escapeAllQuot? ?-doctypeDeclaration <boolean>?\n"
-    "    asHTML ?-channel <channelId>? ?-escapeNonASCII? ?-htmlEntities?\n"
-    "    asText                                  \n"
-    "    getDefaultOutputMethod                  \n"
-    "    publicId ?publicId?                     \n"
-    "    systemId ?systemId?                     \n"
-    "    internalSubset ?internalSubset?         \n"
-    "    indent ?boolean?                        \n"
-    "    omit-xml-declaration ?boolean?          \n"
-    "    encoding ?value?                        \n"
-    "    standalone ?boolean?                    \n"
-    "    mediaType ?value?                       \n"
-    "    delete                                  \n"
-    "    xslt ?-parameters parameterList? ?-ignoreUndeclaredParameters? ?-xsltmessagecmd cmd? <xsltDocNode> ?objVar?\n"
-    "    toXSLTcmd                               \n"
-    "    cdataSectionElements (?URI:?localname|*) ?boolean?\n"
-    "    normalize ?-forXPath?                   \n"
-    "    nodeType                                \n"
-    "    hasChildNodes                           \n"
-    "    childNodes                              \n"
-    "    firstChild ?nodeObjVar?                 \n"
-    "    lastChild ?nodeObjVar?                  \n"
-    "    appendChild new                         \n"
-    "    insertBefore new ref                    \n"
-    "    replaceChild new old                    \n"
-    "    removeChild child                       \n"
-    "    ownerDocument                           \n"
-    "    getElementById id                       \n"
-    "    baseURI ?URI?                           \n"
-    "    appendFromList nestedList               \n"
-    "    appendFromScript script                 \n"        
-    "    insertBeforeFromScript script ref       \n"
-    "    appendXML xmlString                     \n"
-    "    selectNodesNamespaces ?prefixUriList?   \n" 
-    "    selectNodes ?-namespaces prefixUriList? ?-cache <boolean>? xpathQuery ?typeVar? \n"
-    "    renameNode <nodelist> <newName>         \n"
-    "    deleteXPathCache ?xpathQuery?           \n"
-    TDomThreaded(
-    "    readlock                                \n"
-    "    writelock                               \n"
-    "    renumber                                \n"
-    )
-;
-
-static char node_usage[] =
-    "Usage nodeObj <method> <args>, where method can be:\n"
-    "    nodeType                     \n"
-    "    nodeName                     \n"
-    "    nodeValue ?newValue?         \n"
-    "    hasChildNodes                \n"
-    "    childNodes                   \n"
-    "    childNodesLive               \n"
-    "    parentNode                   \n"
-    "    firstChild ?nodeObjVar?      \n"
-    "    lastChild ?nodeObjVar?       \n"
-    "    nextSibling ?nodeObjVar?     \n"
-    "    previousSibling ?nodeObjVar? \n"
-    "    hasAttribute attrName        \n"
-    "    getAttribute attrName ?defaultValue? \n"
-    "    setAttribute attrName value ?attrName value ...? \n"
-    "    removeAttribute attrName     \n"
-    "    hasAttributeNS uri localName \n"
-    "    getAttributeNS uri localName ?defaultValue? \n"
-    "    setAttributeNS uri attrName value ?attrName value ...? \n"
-    "    removeAttributeNS uri attrName \n"
-    "    attributes ?attrNamePattern?   \n"
-    "    appendChild new              \n"
-    "    insertBefore new ref         \n"
-    "    replaceChild new old         \n"
-    "    removeChild child            \n"
-    "    cloneNode ?-deep?            \n"
-    "    ownerDocument                \n"
-    "    getElementsByTagName name    \n"
-    "    getElementsByTagNameNS uri localname \n"
-    "    getElementById id            \n"
-    "    find attrName attrValue ?nodeObjVar?   \n"
-    "    child      number|all ?type? ?attrName attrValue? \n"
-    "    descendant number|all ?type? ?attrName attrValue? \n"
-    "    ancestor   number|all ?type? ?attrName attrValue? \n"
-    "    fsibling   number|all ?type? ?attrName attrValue? \n"
-    "    psibling   number|all ?type? ?attrName attrValue? \n"
-    "    root ?nodeObjVar?            \n"
-    "    target                       \n"
-    "    data                         \n"
-    "    text                         \n"
-    "    prefix                       \n"
-    "    namespaceURI                 \n"
-    "    getBaseURI                   \n"
-    "    baseURI ?URI?                \n"
-    "    localName                    \n"
-    "    delete                       \n"
-    "    getLine                      \n"
-    "    getColumn                    \n"
-    "    @<attrName> ?defaultValue?   \n"
-    "    asList                       \n"
-    "    asXML ?-indent <none,0..8>? ?-channel <channel>? ?-escapeNonASCII? ?-escapeAllQuot? ?-doctypeDeclaration <boolean>?\n"
-    "    asHTML ?-channel <channelId>? ?-escapeNonASCII? ?-htmlEntities?\n"
-    "    asText                       \n"
-    "    appendFromList nestedList    \n"
-    "    appendFromScript script      \n"
-    "    insertBeforeFromScript script ref \n"
-    "    appendXML xmlString          \n"
-    "    selectNodes ?-namespaces prefixUriList? ?-cache <boolean>? xpathQuery ?typeVar? \n"
-    "    toXPath                      \n"
-    "    disableOutputEscaping ?boolean? \n"
-    "    precedes node                \n"
-    "    normalize ?-forXPath?        \n"
-    "    xslt ?-parameters parameterList? <xsltDocNode>\n"
-    TDomThreaded(
-    "    readlock                     \n"
-    "    writelock                    \n"
-    )
-;
+static const char *jsonTypes[] = {
+    "NONE",
+    "ARRAY",
+    "OBJECT",
+    "NULL",
+    "TRUE",
+    "FALSE",
+    "STRING",
+    "NUMBER",
+    "BOOLEAN",
+    NULL
+};
 
 /*----------------------------------------------------------------------------
 |   Types
@@ -365,16 +222,28 @@ typedef struct XsltMsgCBInfo {
     Tcl_Obj    * msgcmd;
 } XsltMsgCBInfo;
 
+
+static void UpdateStringOfTdomNode(Tcl_Obj *objPtr);
+static int  SetTdomNodeFromAny(Tcl_Interp *interp, Tcl_Obj *objPtr);
+
+Tcl_ObjType tdomNodeType = {
+    "tdom-node",
+    NULL,
+    NULL,
+    UpdateStringOfTdomNode,
+    SetTdomNodeFromAny
+};
+
 /*----------------------------------------------------------------------------
 |   Prototypes for procedures defined later in this file:
 |
 \---------------------------------------------------------------------------*/
-
 static Tcl_VarTraceProc  tcldom_docTrace;
-static Tcl_VarTraceProc  tcldom_nodeTrace;
-
 static Tcl_CmdDeleteProc tcldom_docCmdDeleteProc;
-static Tcl_CmdDeleteProc tcldom_nodeCmdDeleteProc;
+
+static void tcldom_treeAsJSON(Tcl_Obj *jstring, domNode *node,
+                              Tcl_Channel channel, int indent,
+                              int outputFlags, int level, int inside);
 
 #ifdef TCL_THREADS
 
@@ -397,11 +266,13 @@ static int tcldom_UnregisterDocShared(Tcl_Interp* interp, domDocument* doc);
 
 static void 
 tcldom_Finalize(
-    ClientData unused
+    ClientData UNUSED(unused)
 )
 {
+    DBG(fprintf(stderr, "--> tcldom_Finalize\n"));
     Tcl_MutexLock(&tableMutex);
     Tcl_DeleteHashTable(&sharedDocs);
+    tcldomInitialized = 0;
     Tcl_MutexUnlock(&tableMutex);
 }
 
@@ -411,9 +282,10 @@ tcldom_Finalize(
 |   This is exported since we need it in tdominit.c.
 \---------------------------------------------------------------------------*/
 
-void tcldom_initialize()
+void tcldom_initialize(void)
 {
     if (!tcldomInitialized) {
+        DBG(fprintf(stderr, "--> tcldom_initialize\n"));
         Tcl_MutexLock(&tableMutex);
         Tcl_InitHashTable(&sharedDocs, TCL_ONE_WORD_KEYS);
         Tcl_CreateExitHandler(tcldom_Finalize, NULL);
@@ -423,6 +295,34 @@ void tcldom_initialize()
 }
 
 #endif /* TCL_THREADS */
+
+/*----------------------------------------------------------------------------
+|   tcldom_findata and tcldom_getdata
+|   Some interpreter global information is managed in an assoc data struct.
+\---------------------------------------------------------------------------*/
+static void tcldom_findata(
+    ClientData clientData,
+    Tcl_Interp *UNUSED(interp)
+)
+{
+    ckfree((char *) clientData);
+}
+
+static TDOM_INLINE TcldomData * tcldom_getdata(
+    Tcl_Interp * interp
+)
+{
+    TcldomData *tdPtr =
+	(TcldomData *) Tcl_GetAssocData(interp, "tdom_data", NULL);
+
+    if (tdPtr == NULL) {
+	tdPtr = (TcldomData *) ckalloc(sizeof(TcldomData));
+	memset(tdPtr, 0, sizeof(TcldomData));
+	Tcl_SetAssocData(interp, "tdom_data", tcldom_findata,
+			 (ClientData) tdPtr);
+    }
+    return tdPtr;
+}
 
 /*----------------------------------------------------------------------------
 |   tcldom_deleteNode
@@ -449,7 +349,6 @@ tcldom_deleteNode (
 |   tcldom_deleteDoc
 |
 \---------------------------------------------------------------------------*/
-static
 void tcldom_deleteDoc (
     Tcl_Interp  * interp,
     domDocument * doc
@@ -457,6 +356,10 @@ void tcldom_deleteDoc (
 {
     int deleted = 1;
 
+    if (doc->nodeFlags & INSIDE_FROM_SCRIPT) {
+        doc->nodeFlags |= DELETE_AFTER_FROM_SCRIPT;
+        return;
+    }
     TDomThreaded(deleted = tcldom_UnregisterDocShared(interp, doc));
     if (deleted) {
         domFreeDocument(doc, tcldom_deleteNode, interp);
@@ -474,51 +377,17 @@ void tcldom_docCmdDeleteProc(
 {
     domDeleteInfo *dinfo = (domDeleteInfo *)clientData;
     domDocument   *doc   = dinfo->document;
-    char          *var   = dinfo->traceVarName;
+    int            hasTrace  = dinfo->document->nodeFlags & VAR_TRACE;
     
     DBG(fprintf(stderr, "--> tcldom_docCmdDeleteProc doc %p\n", doc));
-    if (var) {
-        DBG(fprintf(stderr, "--> tcldom_docCmdDeleteProc calls "
-                    "Tcl_UntraceVar for \"%s\"\n", var));
-        Tcl_UntraceVar(dinfo->interp, var, TCL_TRACE_WRITES|TCL_TRACE_UNSETS,
-                       tcldom_docTrace, clientData);
-        FREE(var);
-        dinfo->traceVarName = NULL;
-    }
-
     tcldom_deleteDoc(dinfo->interp, doc);
 
-    FREE((void*)dinfo);
-}
-
-
-/*----------------------------------------------------------------------------
-|   tcldom_nodeCmdDeleteProc
-|
-\---------------------------------------------------------------------------*/
-static
-void tcldom_nodeCmdDeleteProc (
-    ClientData  clientData
-)
-{
-    domDeleteInfo *dinfo = (domDeleteInfo *)clientData;
-    char          *var   = dinfo->traceVarName;
-
-    DBG(fprintf (stderr, "--> tcldom_nodeCmdDeleteProc node %p\n", 
-                 dinfo->node));
-
-    if (var) {
-         DBG(fprintf(stderr, "--> tcldom_nodeCmdDeleteProc calls "
-                    "Tcl_UntraceVar for \"%s\"\n", var));
-        Tcl_UntraceVar(dinfo->interp, var, 
-                       TCL_TRACE_WRITES|TCL_TRACE_UNSETS,
-                       tcldom_nodeTrace, clientData);
-        FREE(var);
-        dinfo->traceVarName = NULL;
+    if (hasTrace) {
+        dinfo->document = NULL;
+    } else {
+        FREE((void*)dinfo);
     }
-    FREE((void*)dinfo);
 }
-
 
 /*----------------------------------------------------------------------------
 |   tcldom_docTrace
@@ -528,8 +397,8 @@ static
 char * tcldom_docTrace (
     ClientData    clientData,
     Tcl_Interp   *interp,
-    CONST84 char *name1,
-    CONST84 char *name2,
+    const char *name1,
+    const char *name2,
     int           flags
 )
 {
@@ -539,59 +408,100 @@ char * tcldom_docTrace (
 
     DBG(fprintf(stderr, "--> tcldom_docTrace %x %p\n", flags, doc));
 
-    if (flags & TCL_INTERP_DESTROYED) {
+    if (doc == NULL) {
+        if (!Tcl_InterpDeleted (interp)) {
+            Tcl_UntraceVar(dinfo->interp, dinfo->traceVarName,
+                           TCL_TRACE_WRITES|TCL_TRACE_UNSETS,
+                           tcldom_docTrace, clientData);
+        }
+        FREE (dinfo->traceVarName);
+        FREE (dinfo);
         return NULL;
     }
     if (flags & TCL_TRACE_WRITES) {
+        DOC_CMD(objCmdName, doc);
+        Tcl_SetVar2 (interp, name1, name2, objCmdName, TCL_LEAVE_ERR_MSG);
         return "var is read-only";
     }
     if (flags & TCL_TRACE_UNSETS) {
         DOC_CMD(objCmdName, doc);
         DBG(fprintf(stderr, "--> tcldom_docTrace delete doc %p\n", doc));
         Tcl_DeleteCommand(interp, objCmdName);
+        FREE (dinfo->traceVarName);
+        FREE (dinfo);
     }
 
     return NULL;
 }
-
 
 /*----------------------------------------------------------------------------
-|   tcldom_nodeTrace
+|   UpdateStringOfTdomNode
 |
 \---------------------------------------------------------------------------*/
-static
-char * tcldom_nodeTrace (
-    ClientData    clientData,
-    Tcl_Interp   *interp,
-    CONST84 char *name1,
-    CONST84 char *name2,
-    int           flags
-)
+static void
+UpdateStringOfTdomNode(
+    Tcl_Obj *objPtr)
 {
-    domDeleteInfo *dinfo = (domDeleteInfo*)clientData;
-    domNode       *node = dinfo->node;
-    char           objCmdName[80];
-
-    DBG(fprintf(stderr, "--> tcldom_nodeTrace %x %p\n", flags, node));
-
-    if (flags & TCL_INTERP_DESTROYED) {
-        return NULL;
-    }
-    if (flags & TCL_TRACE_WRITES) {
-        return "var is read-only";
-    }
-    if (flags & TCL_TRACE_UNSETS) {
-        NODE_CMD(objCmdName, node);
-        DBG(fprintf(stderr, "--> tcldom_nodeTrace delete node %p\n", node));
-        Tcl_UntraceVar(interp, name1, TCL_TRACE_WRITES | TCL_TRACE_UNSETS,
-                       tcldom_nodeTrace, clientData);
-        Tcl_DeleteCommand(interp, objCmdName);
-        node->nodeFlags &= ~VISIBLE_IN_TCL;
-    }
-
-    return NULL;
+    char nodeName[80];
+    domLength  len;
+    
+    NODE_CMD(nodeName, objPtr->internalRep.otherValuePtr);
+    len = (domLength)strlen(nodeName);
+    objPtr->bytes = (ckalloc((unsigned char) len+1));
+    memcpy(objPtr->bytes, nodeName, len+1);
+    objPtr->length = len;
 }
 
+/*----------------------------------------------------------------------------
+|   SetTdomNodeFromAny
+|
+\---------------------------------------------------------------------------*/
+static int
+SetTdomNodeFromAny(
+    Tcl_Interp *interp,		/* Tcl interpreter or NULL */
+    Tcl_Obj *objPtr)		/* Pointer to the object to parse */
+{
+    Tcl_CmdInfo  cmdInfo;
+    domNode     *node = NULL;
+    char        *nodeName;
+    char         eolcheck;
+
+    if (objPtr->typePtr == &tdomNodeType) {
+        return TCL_OK;
+    }
+
+    nodeName = Tcl_GetString(objPtr);
+    if (strncmp(nodeName, "domNode", 7)) {
+        if (interp) {
+            SetResult3("Parameter \"", nodeName, "\" is not a domNode.");
+            return TCL_ERROR;
+        }
+    }
+    if (sscanf(&nodeName[7], "%p%1c", (void **)&node, &eolcheck) != 1) {
+        if (!Tcl_GetCommandInfo(interp, nodeName, &cmdInfo)) {
+            if (interp) {
+                SetResult3("Parameter \"", nodeName, "\" is not a domNode.");
+                return TCL_ERROR;
+            }
+        }
+        if (   (cmdInfo.isNativeObjectProc == 0)
+            || (cmdInfo.objProc != (Tcl_ObjCmdProc*)tcldom_NodeObjCmd)) {
+            if (interp) {
+                SetResult3("Parameter \"", nodeName, "\" is not a domNode"
+                    " object command");
+                return TCL_ERROR;
+            }
+        }
+        node = (domNode*)cmdInfo.objClientData;
+    }
+    if (objPtr->typePtr && objPtr->typePtr->freeIntRepProc) {
+        objPtr->typePtr->freeIntRepProc(objPtr);
+    }
+    objPtr->internalRep.otherValuePtr = node;
+    objPtr->typePtr = &tdomNodeType;
+    
+    return TCL_OK;
+}
 
 /*----------------------------------------------------------------------------
 |   tcldom_createNodeObj
@@ -603,11 +513,11 @@ void tcldom_createNodeObj (
     char       * objCmdName
 )
 {
-    GetTcldomTSD()
+    GetTcldomDATA;
 
     NODE_CMD(objCmdName, node);
 
-    if (TSD(dontCreateObjCommands) == 0) {
+    if (TcldomDATA(dontCreateObjCommands) == 0) {
         DBG(fprintf(stderr,"--> creating node %s\n", objCmdName));
         
         Tcl_CreateObjCommand(interp, objCmdName,
@@ -619,66 +529,75 @@ void tcldom_createNodeObj (
 }
 
 /*----------------------------------------------------------------------------
-|   tcldom_returnNodeObj
+|   tcldom_setInterpAndReturnVar
 |
 \---------------------------------------------------------------------------*/
-static
-int tcldom_returnNodeObj (
+int tcldom_setInterpAndReturnVar (
     Tcl_Interp *interp,
     domNode    *node,
-    int         setVariable,
     Tcl_Obj    *var_name
 )
 {
-    char            objCmdName[80], *objVar;
-    domDeleteInfo * dinfo;
-    Tcl_CmdInfo     cmdInfo;
-
-    GetTcldomTSD()
+    char     objCmdName[80];
+    Tcl_Obj *resultObj;
+    
+    GetTcldomDATA;
 
     if (node == NULL) {
-        if (setVariable) {
-            objVar = Tcl_GetString(var_name);
-            Tcl_UnsetVar(interp, objVar, 0);
-            Tcl_SetVar(interp, objVar, "", 0);
+        if (var_name) {
+            if (!Tcl_ObjSetVar2 (interp, var_name, NULL,
+                                 Tcl_NewStringObj("",0),
+                                 TCL_LEAVE_ERR_MSG)) {
+                return TCL_ERROR;
+            }
         }
         SetResult("");
         return TCL_OK;
     }
-    tcldom_createNodeObj(interp, node, objCmdName);
-    if (TSD(dontCreateObjCommands)) {
-        if (setVariable) {
-            objVar = Tcl_GetString(var_name);
-            Tcl_SetVar(interp, objVar, objCmdName, 0);
-        }
-    } else {
-        if (setVariable) {
-            objVar = Tcl_GetString(var_name);
-            Tcl_UnsetVar(interp, objVar, 0);
-            Tcl_SetVar  (interp, objVar, objCmdName, 0);
-            Tcl_GetCommandInfo(interp, objCmdName, &cmdInfo);
-            if (0) {
-                dinfo = (domDeleteInfo*)MALLOC(sizeof(domDeleteInfo));
-                dinfo->interp       = interp;
-                dinfo->node         = node;
-                dinfo->traceVarName = NULL;
-                Tcl_TraceVar(interp, objVar, 
-                             TCL_TRACE_WRITES | TCL_TRACE_UNSETS,
-                             (Tcl_VarTraceProc*)tcldom_nodeTrace,
-                             (ClientData)dinfo);
-                dinfo->traceVarName = tdomstrdup(objVar);
-
-                /* Patch node object command to remove above trace 
-                   on teardown */
-                cmdInfo.deleteData = (ClientData)dinfo;
-                cmdInfo.deleteProc = tcldom_nodeCmdDeleteProc;
-                Tcl_SetCommandInfo(interp, objCmdName, &cmdInfo);
-            }
+    resultObj = Tcl_NewObj();
+    resultObj->bytes = NULL;
+    resultObj->length = 0;
+    resultObj->internalRep.otherValuePtr = node;
+    resultObj->typePtr = &tdomNodeType;
+    Tcl_SetObjResult (interp, resultObj);
+    if (TcldomDATA(dontCreateObjCommands) == 0) {
+        tcldom_createNodeObj(interp, node, objCmdName);
+    }
+    if (var_name) {
+        if (!Tcl_ObjSetVar2 (interp, var_name, NULL, resultObj,
+                             TCL_LEAVE_ERR_MSG)) {
+            return TCL_ERROR;
         }
     }
-
-    SetResult(objCmdName);
     return TCL_OK;
+}
+
+/*----------------------------------------------------------------------------
+|   tcldom_returnNodeObj
+|
+\---------------------------------------------------------------------------*/
+static
+Tcl_Obj *tcldom_returnNodeObj (
+    Tcl_Interp *interp,
+    domNode    *node)
+{
+    char     objCmdName[80];
+    Tcl_Obj *resultObj;
+    
+    GetTcldomDATA;
+
+    resultObj = Tcl_NewObj();
+    if (node == NULL) {
+        return resultObj;
+    }
+    if (TcldomDATA(dontCreateObjCommands) == 0) {
+        tcldom_createNodeObj(interp, node, objCmdName);
+    }
+    resultObj->bytes = NULL;
+    resultObj->length = 0;
+    resultObj->internalRep.otherValuePtr = node;
+    resultObj->typePtr = &tdomNodeType;
+    return resultObj;
 }
 
 /*----------------------------------------------------------------------------
@@ -688,7 +607,6 @@ int tcldom_returnNodeObj (
 int tcldom_returnDocumentObj (
     Tcl_Interp  *interp,
     domDocument *document,
-    int          setVariable,
     Tcl_Obj     *var_name,
     int          trace,
     int          forOwnerDocument
@@ -698,10 +616,10 @@ int tcldom_returnDocumentObj (
     domDeleteInfo *dinfo;
     Tcl_CmdInfo    cmd_info;
 
-    GetTcldomTSD()
+    GetTcldomDATA;
 
     if (document == NULL) {
-        if (setVariable) {
+        if (var_name) {
             objVar = Tcl_GetString(var_name);
             Tcl_UnsetVar(interp, objVar, 0);
             Tcl_SetVar  (interp, objVar, "", 0);
@@ -712,8 +630,8 @@ int tcldom_returnDocumentObj (
 
     DOC_CMD(objCmdName, document);
 
-    if (TSD(dontCreateObjCommands)) {
-        if (setVariable) {
+    if (TcldomDATA(dontCreateObjCommands)) {
+        if (var_name) {
             objVar = Tcl_GetString(var_name);
             Tcl_SetVar(interp, objVar, objCmdName, 0);
         }
@@ -722,6 +640,7 @@ int tcldom_returnDocumentObj (
             dinfo = (domDeleteInfo*)MALLOC(sizeof(domDeleteInfo));
             dinfo->interp       = interp;
             dinfo->document     = document;
+            document->nodeFlags |= DOCUMENT_CMD;
             dinfo->traceVarName = NULL;
             Tcl_CreateObjCommand(interp, objCmdName,
                                  (Tcl_ObjCmdProc *)  tcldom_DocObjCmd,
@@ -730,11 +649,12 @@ int tcldom_returnDocumentObj (
         } else {
             dinfo = (domDeleteInfo*)cmd_info.objClientData;
         }
-        if (setVariable) {
+        if (var_name) {
             objVar = Tcl_GetString(var_name);
             Tcl_UnsetVar(interp, objVar, 0);
             Tcl_SetVar  (interp, objVar, objCmdName, 0);
             if (trace) {
+                document->nodeFlags |= VAR_TRACE;
                 dinfo->traceVarName = tdomstrdup(objVar);
                 Tcl_TraceVar(interp,objVar,TCL_TRACE_WRITES|TCL_TRACE_UNSETS,
                              (Tcl_VarTraceProc*)tcldom_docTrace,
@@ -767,7 +687,7 @@ tcldom_getElementsByTagName (
 {
     int         result;
     domNode    *child;
-    char        prefix[MAX_PREFIX_LEN], objCmdName[80];
+    char        prefix[MAX_PREFIX_LEN];
     const char *localName;
     Tcl_Obj    *namePtr, *resultPtr;
 
@@ -802,8 +722,7 @@ tcldom_getElementsByTagName (
             }
             if (Tcl_StringMatch(localName, namePattern)) {
                 resultPtr = Tcl_GetObjResult(interp);
-                tcldom_createNodeObj(interp, node, objCmdName);
-                namePtr = Tcl_NewStringObj(objCmdName, -1);
+                namePtr = tcldom_returnNodeObj(interp, node);
                 result = Tcl_ListObjAppendElement(interp, resultPtr, namePtr);
                 if (result != TCL_OK) {
                     Tcl_DecrRefCount(namePtr);
@@ -835,7 +754,7 @@ domNode * tcldom_find (
     domNode    *node,
     char       *attrName,
     char       *attrVal,
-    int         length
+    domLength   length
 )
 {
     domNode     *child, *result;
@@ -879,12 +798,10 @@ int tcldom_xpointerAddCallback (
     Tcl_Interp * interp = (Tcl_Interp*)clientData;
     Tcl_Obj    * resultPtr = Tcl_GetObjResult(interp);
     Tcl_Obj    * namePtr;
-    char         objCmdName[80];
     int          result;
 
 
-    tcldom_createNodeObj(interp, node, objCmdName);
-    namePtr = Tcl_NewStringObj(objCmdName, -1);
+    namePtr = tcldom_returnNodeObj(interp, node);
     result  = Tcl_ListObjAppendElement(interp, resultPtr, namePtr);
     if (result != TCL_OK) {
         Tcl_DecrRefCount(namePtr);
@@ -903,7 +820,7 @@ int tcldom_xpointerSearch (
     int          mode,
     domNode    * node,
     int          objc,
-    Tcl_Obj    * CONST  objv[]
+    Tcl_Obj    * const  objv[]
 )
 {
     char *str;
@@ -915,7 +832,7 @@ int tcldom_xpointerSearch (
     char *element   = NULL;
     char *attrName  = NULL;
     char *attrValue = NULL;
-    int   attrLen;
+    domLength attrLen = 0;
 
 
     str = Tcl_GetString(objv[2]);
@@ -999,6 +916,55 @@ int tcldom_xpointerSearch (
 
 
 /*----------------------------------------------------------------------------
+|   tcldom_getNodeFromObj
+|
+\---------------------------------------------------------------------------*/
+domNode * tcldom_getNodeFromObj (
+    Tcl_Interp  *interp,
+    Tcl_Obj     *nodeObj
+)
+{
+    Tcl_CmdInfo  cmdInfo;
+    domNode     *node = NULL;
+    char        *nodeName;
+    char         eolcheck;
+
+    GetTcldomDATA;
+
+    if (nodeObj->typePtr == &tdomNodeType) {
+        return (domNode*)nodeObj->internalRep.otherValuePtr;
+    }
+    
+    if (TcldomDATA(dontCreateObjCommands)) {
+        if (SetTdomNodeFromAny (interp, nodeObj) == TCL_OK) {
+            return (domNode*)nodeObj->internalRep.otherValuePtr;
+        }
+        return NULL;
+    }
+    
+    nodeName = Tcl_GetString(nodeObj);
+    if (strncmp(nodeName, "domNode", 7)) {
+        SetResult3("Parameter \"", nodeName, "\" is not a domNode.");
+        return NULL;
+    }
+    if (sscanf(&nodeName[7], "%p%1c", (void **)&node, &eolcheck) != 1) {
+        if (!Tcl_GetCommandInfo(interp, nodeName, &cmdInfo)) {
+            SetResult3("Parameter \"", nodeName, "\" is not a domNode.");
+            return NULL;
+        }
+        if (   (cmdInfo.isNativeObjectProc == 0)
+            || (cmdInfo.objProc != (Tcl_ObjCmdProc*)tcldom_NodeObjCmd)) {
+            SetResult3("Parameter \"", nodeName, "\" is not a domNode"
+                       " object command.");
+            return NULL;
+        }
+        node = (domNode*)cmdInfo.objClientData;
+    }
+
+    return node;
+}
+
+/*----------------------------------------------------------------------------
 |   tcldom_getNodeFromName
 |
 \---------------------------------------------------------------------------*/
@@ -1010,12 +976,13 @@ domNode * tcldom_getNodeFromName (
 {
     Tcl_CmdInfo  cmdInfo;
     domNode     *node = NULL;
+    char         eolcheck;
 
     if (strncmp(nodeName, "domNode", 7)) {
         *errMsg = "parameter not a domNode!";
         return NULL;
     }
-    if (sscanf(&nodeName[7], "%p", &node) != 1) {
+    if (sscanf(&nodeName[7], "%p%1c", (void **)&node, &eolcheck) != 1) {
         if (!Tcl_GetCommandInfo(interp, nodeName, &cmdInfo)) {
            *errMsg = "parameter not a domNode!";
            return NULL;
@@ -1044,12 +1011,13 @@ domDocument * tcldom_getDocumentFromName (
     Tcl_CmdInfo  cmdInfo;
     domDocument *doc = NULL;
     int          shared = 1;
-    
+    char         eolcheck;
+
     if (strncmp(docName, "domDoc", 6)) {
         *errMsg = "parameter not a domDoc!";
         return NULL;
     }
-    if (sscanf(&docName[6], "%p", &doc) != 1) {
+    if (sscanf(&docName[6], "%p%1c", (void **)&doc, &eolcheck) != 1) {
         if (!Tcl_GetCommandInfo(interp, docName, &cmdInfo)) {
             *errMsg = "parameter not a domDoc!";
             return NULL;
@@ -1083,13 +1051,17 @@ int tcldom_appendXML (
     Tcl_Obj    *obj
 )
 {
-    char        *xml_string, *extResolver = NULL;
-    int          xml_string_len;
+    char        *xml_string;
+    Tcl_Obj     *extResolver = NULL;
+    domLength    xml_string_len;
+    int          resultcode = 0;
+    int          ignorexmlns = 0;
     domDocument *doc;
     domNode     *nodeToAppend;
     XML_Parser   parser;
+    domParseForestErrorData forestError;
 
-    GetTcldomTSD()
+    GetTcldomDATA;
 
     xml_string = Tcl_GetStringFromObj(obj, &xml_string_len);
 
@@ -1100,57 +1072,47 @@ int tcldom_appendXML (
     parser = XML_ParserCreate_MM(NULL, MEM_SUITE, NULL);
 
     if (node->ownerDocument->extResolver) {
-        extResolver = tdomstrdup (node->ownerDocument->extResolver);
+        extResolver = Tcl_NewStringObj(node->ownerDocument->extResolver, -1);
+        Tcl_IncrRefCount (extResolver);
+    }
+    if (node->ownerDocument->nodeFlags & IGNORE_XMLNS) {
+        ignorexmlns = 1;
     }
 
     doc = domReadDocument(parser,
                           xml_string,
                           xml_string_len,
                           1,
-                          TSD(Encoding_to_8bit),
-                          TSD(storeLineColumn),
                           0,
+                          TcldomDATA(storeLineColumn),
+                          ignorexmlns,
+                          0,
+                          NULL,
                           NULL,
                           NULL,
                           extResolver,
                           0,
+                          0,
                           (int) XML_PARAM_ENTITY_PARSING_ALWAYS,
-                          interp);
+#ifndef TDOM_NO_SCHEMA
+                          NULL,
+#endif
+                          interp,
+                          &forestError,
+                          &resultcode);
+    if (extResolver) {
+        Tcl_DecrRefCount(extResolver);
+    }
     if (doc == NULL) {
-        char s[50];
-        long byteIndex, i;
-
-        Tcl_ResetResult(interp);
-        sprintf(s, "%ld", XML_GetCurrentLineNumber(parser));
-        Tcl_AppendResult(interp, "error \"",
-                         XML_ErrorString(XML_GetErrorCode(parser)),
-                         "\" at line ", s, " character ", NULL);
-        sprintf(s, "%ld", XML_GetCurrentColumnNumber(parser));
-        Tcl_AppendResult(interp, s, NULL);
-        byteIndex = XML_GetCurrentByteIndex(parser);
-        if (byteIndex != -1) {
-             Tcl_AppendResult(interp, "\n\"", NULL);
-             s[1] = '\0';
-             for (i=-20; i < 40; i++) {
-                 if ((byteIndex+i)>=0) {
-                     if (xml_string[byteIndex+i]) {
-                         s[0] = xml_string[byteIndex+i];
-                         Tcl_AppendResult(interp, s, NULL);
-                         if (i==0) {
-                             Tcl_AppendResult(interp, " <--Error-- ", NULL);
-                         }
-                     } else {
-                         break;
-                     }
-                 }
-             }
-             Tcl_AppendResult(interp, "\"",NULL);
-        }
+        tcldom_reportErrorLocation (
+            interp, 20, 40, XML_GetCurrentLineNumber(parser),
+            XML_GetCurrentColumnNumber(parser), xml_string, NULL,
+            XML_GetCurrentByteIndex(parser),
+            XML_ErrorString(XML_GetErrorCode(parser)));
         XML_ParserFree(parser);
         return TCL_ERROR;
     }
     XML_ParserFree(parser);
-
     
     nodeToAppend = doc->rootNode->firstChild;
     while (nodeToAppend) {
@@ -1159,7 +1121,7 @@ int tcldom_appendXML (
     }
     domFreeDocument(doc, NULL, NULL);
 
-    return tcldom_returnNodeObj(interp, node, 0, NULL);
+    return tcldom_setInterpAndReturnVar(interp, node, NULL);
 #endif
 }
 
@@ -1172,55 +1134,54 @@ static
 int tcldom_xpathResultSet (
     Tcl_Interp      *interp,
     xpathResultSet  *rs,
-    Tcl_Obj         *type,
+    xpathResultType *type,
     Tcl_Obj         *value
 )
 {
     int          rc, i;
     Tcl_Obj     *namePtr, *objv[2];
-    char         objCmdName[80];
     domAttrNode *attr;
     domNodeType  startType;
     int          mixedNodeSet;
 
     switch (rs->type) {
         case EmptyResult:
-             Tcl_SetStringObj(type, "empty", -1);
+            *type = EmptyResult;
              Tcl_SetStringObj(value, "", -1);
              break;
 
         case BoolResult:
-             Tcl_SetStringObj(type, "bool", -1);
+            *type = BoolResult;
              Tcl_SetIntObj(value, rs->intvalue);
              break;
 
         case IntResult:
-             Tcl_SetStringObj(type, "number", -1);
-             Tcl_SetIntObj(value, rs->intvalue);
+            *type = IntResult;
+             Tcl_SetLongObj(value, rs->intvalue);
              break;
 
         case RealResult:
-             Tcl_SetStringObj(type, "number", -1);
+            *type = RealResult;
              Tcl_SetDoubleObj(value, rs->realvalue);
              break;
              
         case NaNResult:
-             Tcl_SetStringObj(type, "number", -1);
+            *type = NaNResult;
              Tcl_SetStringObj(value, "NaN", -1);
              break;
 
         case InfResult:
-             Tcl_SetStringObj(type, "number", -1);
+            *type = InfResult;
              Tcl_SetStringObj(value, "Infinity", -1);
              break;
 
         case NInfResult:
-             Tcl_SetStringObj(type, "number", -1);
+            *type = NInfResult;
              Tcl_SetStringObj(value, "-Infinity", -1);
              break;
              
         case StringResult:
-             Tcl_SetStringObj(type, "string", -1);
+            *type = StringResult;
              Tcl_SetStringObj(value, rs->string, rs->string_len);
              break;
 
@@ -1237,8 +1198,7 @@ int tcldom_xpathResultSet (
                                                 attr->valueLength);
                      namePtr = Tcl_NewListObj(2, objv);
                  } else {
-                     tcldom_createNodeObj(interp, rs->nodes[i], objCmdName);
-                     namePtr = Tcl_NewStringObj(objCmdName, -1);
+                     namePtr = tcldom_returnNodeObj(interp, rs->nodes[i]);
                  }
                  rc = Tcl_ListObjAppendElement(interp, value, namePtr);
                  if (rc != TCL_OK) {
@@ -1247,17 +1207,22 @@ int tcldom_xpathResultSet (
                  }
              }
              if (mixedNodeSet) {
-                 Tcl_SetStringObj(type, "mixed", 5);
+                 *type = MixedResult;
              } else {
                  if (startType == ATTRIBUTE_NODE)
-                     Tcl_SetStringObj(type, "attrnodes",-1);
+                     *type = AttrnodesResult;
                  else
-                     Tcl_SetStringObj(type, "nodes", 5);
+                     *type = NodesResult;
              }
              break;
 
-     }
-     return TCL_OK;
+        default:
+            Tcl_Panic("Invalid xpathResultType %s in tcldom_xpathResultSet!",
+                      xpathResultType2string(rs->type));
+            break;
+            
+    }
+    return TCL_OK;
 }
 
 
@@ -1265,14 +1230,13 @@ int tcldom_xpathResultSet (
 |   tcldom_xpathFuncCallBack
 |
 \---------------------------------------------------------------------------*/
-static
 int tcldom_xpathFuncCallBack (
     void            *clientData,
     char            *functionName,
     domNode         *ctxNode,
-    int              position,
+    domLength        position,
     xpathResultSet  *nodeList,
-    domNode         *exprContext,
+    domNode         *UNUSED(exprContext),
     int              argc,
     xpathResultSets *args,
     xpathResultSet  *result,
@@ -1280,17 +1244,27 @@ int tcldom_xpathFuncCallBack (
 )
 {
     Tcl_Interp  *interp = (Tcl_Interp*) clientData;
-    char         tclxpathFuncName[200], objCmdName[80];
-    char         *errStr, *typeStr, *nodeName;
-    Tcl_Obj     *resultPtr, *objv[MAX_REWRITE_ARGS], *type, *value, *nodeObj;
+    char         tclxpathFuncName[MAX_XPATH_FUNC_NAME+20], objCmdName[80];
+    char         *errStr, *typeStr;
+    Tcl_Obj     *resultPtr, *objv[MAX_REWRITE_ARGS], *type, *value, *nodeObj,
+                *tmpObj, *errObj;
     Tcl_CmdInfo  cmdInfo;
-    int          objc, rc, i, errStrLen, listLen, intValue, res;
+    int          objc, rc, res, boolValue;
+    domLength    errStrLen, listLen, i, longValue;
+    xpathResultType rstype;
     double       doubleValue;
     domNode     *node;
 
     DBG(fprintf(stderr, "tcldom_xpathFuncCallBack functionName=%s "
                 "position=%d argc=%d\n", functionName, position, argc);)
 
+    if (strlen(functionName) > MAX_XPATH_FUNC_NAME) {
+        *errMsg = (char*)MALLOC (80 + strlen (functionName));
+        strcpy (*errMsg, "Unreasonable long XPath function name: \"");
+        strcat (*errMsg, functionName);
+        strcat (*errMsg, "\"!");
+        return XPATH_EVAL_ERR;
+    }
     sprintf (tclxpathFuncName, "::dom::xpathFunc::%s", functionName);
     DBG(fprintf(stderr, "testing %s\n", tclxpathFuncName);)
     rc = Tcl_GetCommandInfo (interp, tclxpathFuncName, &cmdInfo);
@@ -1312,26 +1286,34 @@ int tcldom_xpathFuncCallBack (
     objc = 0;
     objv[objc] = Tcl_NewStringObj(tclxpathFuncName, -1);
     Tcl_IncrRefCount(objv[objc++]);
-    tcldom_createNodeObj(interp, ctxNode, objCmdName);
-    objv[objc] = Tcl_NewStringObj(objCmdName, -1);
+    if (ctxNode->nodeType == ATTRIBUTE_NODE) {
+        tcldom_createNodeObj(interp, ((domAttrNode*)ctxNode)->parentNode,
+                             objCmdName);
+        tmpObj = Tcl_NewListObj(0, NULL);
+        Tcl_ListObjAppendElement(interp, tmpObj, 
+                                 Tcl_NewStringObj(objCmdName, -1));
+        Tcl_ListObjAppendElement(
+            interp, tmpObj,
+            Tcl_NewStringObj(((domAttrNode*)ctxNode)->nodeName, -1));
+    } else {
+        tmpObj = tcldom_returnNodeObj(interp, ctxNode);
+    }
+    objv[objc] = tmpObj;
     Tcl_IncrRefCount(objv[objc++]);
 
     objv[objc] = Tcl_NewIntObj(position);
     Tcl_IncrRefCount(objv[objc++]);
-
-    type  = Tcl_NewObj();
     value = Tcl_NewObj();
-    tcldom_xpathResultSet(interp, nodeList, type, value);
-    objv[objc] = type;
+    tcldom_xpathResultSet(interp, nodeList, &rstype, value);
+    objv[objc] = Tcl_NewStringObj(xpathResultType2string(rstype), -1);
     Tcl_IncrRefCount(objv[objc++]);
     objv[objc] = value;
     Tcl_IncrRefCount(objv[objc++]);
 
     for (i=0; i<argc; i++) {
-        type  = Tcl_NewObj();
         value = Tcl_NewObj();
-        tcldom_xpathResultSet(interp, args[i], type, value);
-        objv[objc] = type;
+        tcldom_xpathResultSet(interp, args[i], &rstype, value);
+        objv[objc] = Tcl_NewStringObj (xpathResultType2string(rstype), -1);
         Tcl_IncrRefCount(objv[objc++]);
         objv[objc] = value;
         Tcl_IncrRefCount(objv[objc++]);
@@ -1345,6 +1327,7 @@ int tcldom_xpathFuncCallBack (
             if (listLen == 1) {
                 rsSetString(result, Tcl_GetString(resultPtr));
                 res = XPATH_OK;
+                Tcl_ResetResult(interp);
                 goto funcCallCleanup;
             }
             if (listLen != 2) {
@@ -1353,19 +1336,36 @@ int tcldom_xpathFuncCallBack (
                 res = XPATH_EVAL_ERR;
                 goto funcCallCleanup;
             }
-            rc = Tcl_ListObjIndex(interp, resultPtr, 0, &type);
-            rc = Tcl_ListObjIndex(interp, resultPtr, 1, &value);
+            Tcl_ListObjIndex(interp, resultPtr, 0, &type);
+            Tcl_ListObjIndex(interp, resultPtr, 1, &value);
             typeStr = Tcl_GetString(type);
             if (strcmp(typeStr, "bool")==0) {
-                rc = Tcl_GetBooleanFromObj(interp, value, &intValue);
-                rsSetBool(result, intValue );
+                if (Tcl_GetBooleanFromObj(interp, value, &boolValue)
+                    != TCL_OK) {
+                    errObj = Tcl_NewStringObj ("bool result of scripted XPath function "
+                                               "with invalid boolean value '", -1);
+                    Tcl_AppendStringsToObj (errObj, Tcl_GetString(value), "'", NULL);
+                    *errMsg = (char*)tdomstrdup(Tcl_GetString(errObj));
+                    Tcl_DecrRefCount (errObj);
+                    res = XPATH_EVAL_ERR;
+                    goto funcCallCleanup;
+                }
+                rsSetBool(result, boolValue );
             } else
             if (strcmp(typeStr, "number")==0) {
-                rc = Tcl_GetIntFromObj(interp, value, &intValue);
+                rc = Tcl_GetSizeIntFromObj(interp, value, &longValue);
                 if (rc == TCL_OK) {
-                    rsSetInt(result, intValue);
+                    rsSetLong(result, longValue);
                 } else {
-                    rc = Tcl_GetDoubleFromObj(interp, value, &doubleValue);
+                    if (Tcl_GetDoubleFromObj(interp, value, &doubleValue) != TCL_OK) {
+                        errObj = Tcl_NewStringObj ("number result of scripted XPath function "
+                                                   "with invalid number value '", -1);
+                        Tcl_AppendStringsToObj (errObj, Tcl_GetString(value), "'", NULL);
+                        *errMsg = (char*)tdomstrdup(Tcl_GetString(errObj));
+                        Tcl_DecrRefCount (errObj);
+                        res = XPATH_EVAL_ERR;
+                        goto funcCallCleanup;
+                    }
                     rsSetReal(result, doubleValue);
                 }
             } else
@@ -1380,11 +1380,10 @@ int tcldom_xpathFuncCallBack (
                     goto funcCallCleanup;
                 }
                 for (i=0; i < listLen; i++) {
-                    rc = Tcl_ListObjIndex(interp, value, i, &nodeObj);
-                    nodeName = Tcl_GetString(nodeObj);
-                    node = tcldom_getNodeFromName(interp, nodeName, &errStr);
+                    Tcl_ListObjIndex(interp, value, i, &nodeObj);
+                    node = tcldom_getNodeFromObj(interp, nodeObj);
                     if (node == NULL) {
-                        *errMsg = tdomstrdup(errStr);
+                        *errMsg = tdomstrdup(Tcl_GetStringResult(interp));
                         res = XPATH_EVAL_ERR;
                         goto funcCallCleanup;
                     }
@@ -1404,7 +1403,7 @@ int tcldom_xpathFuncCallBack (
                                          + strlen (functionName));
                 strcpy(*errMsg, "Unknown type of return value \"");
                 strcat(*errMsg, typeStr);
-                strcat(*errMsg, "\" from tcl coded XPath function \"");
+                strcat(*errMsg, "\" from Tcl coded XPath function \"");
                 strcat(*errMsg, functionName);
                 strcat(*errMsg, "\"!");
                 res = XPATH_EVAL_ERR;
@@ -1421,7 +1420,7 @@ int tcldom_xpathFuncCallBack (
     } else {
         errStr = Tcl_GetStringFromObj( Tcl_GetObjResult(interp), &errStrLen);
         *errMsg = (char*)MALLOC(120+strlen(functionName) + errStrLen);
-        strcpy(*errMsg, "Tcl error while executing XPATH extension function '");
+        strcpy(*errMsg, "Tcl error while executing XPath extension function '");
         strcat(*errMsg, functionName );
         strcat(*errMsg, "':\n" );
         strcat(*errMsg, errStr);
@@ -1441,18 +1440,19 @@ int tcldom_xpathFuncCallBack (
 |
 \---------------------------------------------------------------------------*/
 static
-void tcldom_xsltMsgCB (
+int tcldom_xsltMsgCB (
     void *clientData,
     char *str,
-    int   length,
+    domLength length,
     int   terminate
     )
 {
     XsltMsgCBInfo *msgCBInfo = (XsltMsgCBInfo *)clientData;
     Tcl_Obj       *cmdPtr;
-
+    int            rc;
+    
     if (msgCBInfo->msgcmd == NULL) {
-        return;
+        return 0;
     }
     
     cmdPtr = Tcl_DuplicateObj(msgCBInfo->msgcmd);
@@ -1460,7 +1460,7 @@ void tcldom_xsltMsgCB (
     if (Tcl_ListObjAppendElement(msgCBInfo->interp, cmdPtr, 
                                  Tcl_NewStringObj(str, length)) != TCL_OK) {
         Tcl_DecrRefCount(cmdPtr);
-        return;
+        return 1;
     }
     if (terminate) {
         Tcl_ListObjAppendElement(msgCBInfo->interp, cmdPtr,
@@ -1469,9 +1469,13 @@ void tcldom_xsltMsgCB (
         Tcl_ListObjAppendElement(msgCBInfo->interp, cmdPtr,
                                  Tcl_NewBooleanObj(0));
     }
-    Tcl_GlobalEvalObj(msgCBInfo->interp, cmdPtr);
+    rc = Tcl_GlobalEvalObj(msgCBInfo->interp, cmdPtr);
     Tcl_DecrRefCount(cmdPtr);
-    return;
+    switch (rc) {
+    case TCL_OK: return 0;
+    case TCL_BREAK: return 3;
+    default: return rc;
+    }
 }
 
 /*----------------------------------------------------------------------------
@@ -1482,20 +1486,20 @@ static
 char * tcldom_xpathResolveVar (
     void  *clientData,
     char  *strToParse,
-    int   *offset,
+    domLength *offset,
     char **errMsg
     )
 {
-    CONST char *varValue;
-    CONST char *termPtr;
+    const char *varValue;
+    const char *termPtr;
     Tcl_Interp *interp = (Tcl_Interp *) clientData;
     
     *offset = 0;
     varValue = Tcl_ParseVar(interp, strToParse, &termPtr);
     if (varValue) {
-        *offset = termPtr - strToParse;
+        *offset = (domLength)(termPtr - strToParse);
         /* If strToParse start with a single '$' without a following
-         * var name (according to tcl var name rules), Tcl_ParseVar()
+         * var name (according to Tcl var name rules), Tcl_ParseVar()
          * doesn't report a parsing error but returns just a pointer
          * to a static string "$". */ 
         if (*offset == 1) {
@@ -1509,6 +1513,129 @@ char * tcldom_xpathResolveVar (
     return (char*)varValue;
 }
 
+static
+int selectNodesQueryList (
+    Tcl_Interp       * interp,
+    domNode          * node,
+    Tcl_Obj          * queryList,
+    ast                tt, 
+    domLength          queryListInd,
+    domLength          queryListLen,
+    char            ** prefixMappings,
+    xpathCBs         * cbs,
+    xpathParseVarCB  * parseVarCB,
+    Tcl_HashTable    * cache,
+    Tcl_Obj          * result,
+    xpathResultType  * type
+)
+{
+
+    Tcl_Obj       *queryObj, *thisResult;
+    char          *query, *errMsg = NULL;
+    xpathResultSet nodeList, rs;
+    int            rc, hnew = 1, docOrder = 1, i;
+    ast            t;
+    Tcl_HashEntry *h = NULL;
+    xpathResultType rstype;
+
+    xpathRSInit( &nodeList);
+    rsAddNodeFast( &nodeList, node);
+    xpathRSInit(&rs);
+
+    rc = xpathEvalSteps( tt, &nodeList, node, node, 0, &docOrder, cbs,
+                         &rs, &errMsg);
+    xpathRSFree( &nodeList );
+    if (rc) {
+        Tcl_ResetResult (interp);
+        Tcl_AppendResult (interp, "invalid XPath query: '",
+                          errMsg, "'", NULL);
+        if (errMsg) {
+            FREE(errMsg);
+        }
+        xpathRSFree( &rs );
+        return TCL_ERROR;
+    }
+    queryListInd++;
+    if (queryListInd < queryListLen) {
+        if (rs.type != xNodeSetResult && rs.type != EmptyResult) {
+            Tcl_ResetResult (interp);
+            Tcl_AppendResult (interp, "only the last XPath query in the query "
+                              "list is allowed to select something else then "
+                              "nodes", NULL);
+            xpathRSFree( &rs );
+            return TCL_ERROR;
+        }
+        if (rs.type == EmptyResult) {
+            if (*type) {
+                if (*type != EmptyResult) {
+                    *type = MixedResult;
+                }
+            } else {
+                *type = EmptyResult;
+            }
+            return TCL_OK;
+        }
+        Tcl_ListObjIndex(interp, queryList, queryListInd, &queryObj);
+        query = Tcl_GetString (queryObj);
+
+        if (cache) {
+            h = Tcl_CreateHashEntry (cache, query, &hnew);
+        }
+        if (hnew) {
+            rc = xpathParse(query, node, XPATH_EXPR, prefixMappings,
+                            parseVarCB, &t, &errMsg);
+            if (rc) {
+                if (h != NULL) {
+                    Tcl_DeleteHashEntry(h);
+                }
+                Tcl_ResetResult (interp);
+                Tcl_AppendResult (interp, "invalid XPath query '", query, "': ",
+                                  errMsg, NULL);
+                FREE (errMsg);
+                xpathRSFree( &rs );
+                return TCL_ERROR;
+            }
+            if (cache) {
+                Tcl_SetHashValue(h, t);
+            }
+        } else {
+            t = (ast)Tcl_GetHashValue(h);
+        }
+        rc = TCL_OK;
+        for (i=0; i < rs.nr_nodes; i++) {
+            rc = selectNodesQueryList (interp, rs.nodes[i], queryList, t,
+                                       queryListInd, queryListLen,
+                                       prefixMappings, cbs, parseVarCB, cache,
+                                       result, type);
+            if (rc != TCL_OK) {
+                break;
+            }                
+        }
+        if (!cache) {
+            xpathFreeAst(t);
+        }
+        if (rc != TCL_OK) {
+            xpathRSFree (&rs);
+            return TCL_ERROR;
+        }
+    } else {
+        thisResult = Tcl_NewListObj (0, NULL);
+        Tcl_IncrRefCount (thisResult);
+        tcldom_xpathResultSet(interp, &rs, &rstype, thisResult);
+        Tcl_ListObjAppendElement (interp, result, thisResult);
+        if (*type) {
+            if (*type != rstype) {
+                *type = MixedResult;
+            }
+        } else {
+            *type = rstype;
+        }
+        Tcl_DecrRefCount (thisResult);
+    }
+    xpathRSFree (&rs);
+    return TCL_OK;
+}
+
 /*----------------------------------------------------------------------------
 |   tcldom_selectNodes
 |
@@ -1518,22 +1645,29 @@ int tcldom_selectNodes (
     Tcl_Interp *interp,
     domNode    *node,
     int         objc,
-    Tcl_Obj    *CONST objv[]
+    Tcl_Obj    *const objv[]
 )
 {
-    char          *xpathQuery, *typeVar, *option;
+    char          *xpathQuery, *typeVar, *option, *query;
     char          *errMsg = NULL, **mappings = NULL;
-    int            rc, i, len, optionIndex, localmapping, cache = 0;
+    int            rc, optionIndex, localmapping = 0, cache = 0;
+    int            list = 0, hnew;
+    domLength      i, len, xpathListLen, mappingListObjLen = 0;
     xpathResultSet rs;
-    Tcl_Obj       *type, *objPtr;
+    Tcl_Obj       *objPtr, *objPtr1, *mappingListObj = NULL;
+    Tcl_Obj       *queryObj, *result;
     xpathCBs       cbs;
     xpathParseVarCB parseVarCB;
+    Tcl_HashTable *xpathCache = NULL;
+    Tcl_HashEntry *h = NULL;
+    ast            t;
+    xpathResultType rstype;
 
-    static CONST84 char *selectNodesOptions[] = {
-        "-namespaces", "-cache", NULL
+    static const char *selectNodesOptions[] = {
+        "-namespaces", "-cache", "-list", NULL
     };
     enum selectNodesOption {
-        o_namespaces, o_cache
+        o_namespaces, o_cache, o_list
     };
 
     if (objc < 2) {
@@ -1555,49 +1689,59 @@ int tcldom_selectNodes (
             if (rc != TCL_OK || (len % 2) != 0) {
                 SetResult ("The \"-namespaces\" option requires a 'prefix"
                            " namespace' pairs list as argument");
-                return TCL_ERROR;
+                rc = TCL_ERROR;
+                goto cleanup;
             }
             if (mappings) {
+                for (i = 0; i < mappingListObjLen; i++) {
+                    Tcl_ListObjIndex (interp, mappingListObj, i, &objPtr1);
+                    Tcl_DecrRefCount (objPtr1);
+                }
+                Tcl_DecrRefCount (mappingListObj);
                 FREE (mappings);
             }
             mappings = MALLOC (sizeof (char *) * (len + 1));
+            localmapping = 1;
             for (i = 0; i < len; i++) {
                 Tcl_ListObjIndex (interp, objv[2], i, &objPtr);
-                /* The prefixMappings array is only used at xpath expr
-                   compile time. (And every needed info is strdup'ed.)
-                   So, we don't need to fiddle around with the refcounts
-                   of the prefixMappings list members.
-                   If we, at some day, allow to evaluate tcl scripts during
-                   xpath lexing/parsing, this must be revisited. */
+                Tcl_IncrRefCount (objPtr);
                 mappings[i] = Tcl_GetString (objPtr);
             }
             mappings[len] = NULL;
+            mappingListObj = objv[2];
+            Tcl_IncrRefCount (mappingListObj);
+            mappingListObjLen = len;
             objc -= 2;
             objv += 2;
             break;
 
         case o_cache:
             if (Tcl_GetBooleanFromObj (interp, objv[2], &cache) != TCL_OK) {
-                return TCL_ERROR;
+                rc = TCL_ERROR;
+                goto cleanup;
             }
             objc -= 2;
             objv += 2;
+            break;
+
+        case o_list:
+            list = 1;
+            objc--;
+            objv++;
             break;
             
         default:
             Tcl_ResetResult (interp);
             Tcl_AppendResult (interp, "bad option \"", 
                               Tcl_GetString (objv[1]), "\"; must be "
-                              "-namespaces", NULL);
+                              "-namespaces, -cache or -list", NULL);
             return TCL_ERROR;
         }
     }
     if (objc != 2 && objc != 3) {
-        if (mappings) {
-            FREE (mappings);
-        }
         SetResult("Wrong # of arguments.");
-        return TCL_ERROR;
+        rc = TCL_ERROR;
+        goto cleanup;
     }
 
     xpathQuery = Tcl_GetString(objv[1]);
@@ -1614,22 +1758,85 @@ int tcldom_selectNodes (
     
     if (mappings == NULL) {
         mappings = node->ownerDocument->prefixNSMappings;
-        localmapping = 0;
-    } else {
-        localmapping = 1;
     }
+
+    typeVar = NULL;
+    if (objc > 2) {
+        typeVar = Tcl_GetString(objv[2]);
+    }
+
     if (cache) {
         if (!node->ownerDocument->xpathCache) {
             node->ownerDocument->xpathCache = MALLOC (sizeof (Tcl_HashTable));
             Tcl_InitHashTable (node->ownerDocument->xpathCache,
                                TCL_STRING_KEYS);
         }
-        rc = xpathEval (node, node, xpathQuery, mappings, &cbs, &parseVarCB,
-                        node->ownerDocument->xpathCache, &errMsg, &rs);
-    } else {
-        rc = xpathEval (node, node, xpathQuery, mappings, &cbs, &parseVarCB,
-                        NULL, &errMsg, &rs);
+        xpathCache = node->ownerDocument->xpathCache;
     }
+
+    if (list) {
+        if (Tcl_ListObjLength (interp, objv[1], &xpathListLen) != TCL_OK) {
+            SetResult ("If the -list option is given the xpathQuery argument "
+                       "must be a valid Tcl list of XPath expressions.");
+            rc = TCL_ERROR;
+            goto cleanup;
+        }
+        if (xpathListLen == 0) {
+            Tcl_ResetResult (interp);
+            rc = TCL_OK;
+            goto cleanup;
+        }
+        Tcl_ListObjIndex(interp, objv[1], 0, &queryObj);
+        query = Tcl_GetString (queryObj);
+
+        if (cache) {
+            h = Tcl_CreateHashEntry (xpathCache, query, &hnew);
+        } else {
+            hnew = 1;
+        }
+        if (hnew) {
+            rc = xpathParse(query, node, XPATH_EXPR, mappings,
+                            &parseVarCB, &t, &errMsg);
+            if (rc) {
+                if (h != NULL) {
+                    Tcl_DeleteHashEntry(h);
+                }
+                Tcl_ResetResult (interp);
+                Tcl_AppendResult (interp, "invalid XPath query '", query, "': ",
+                                  errMsg, NULL);
+                FREE (errMsg);
+                rc = TCL_ERROR;
+                goto cleanup;
+            }
+            if (cache) {
+                Tcl_SetHashValue(h, t);
+            }
+        } else {
+            t = (ast)Tcl_GetHashValue(h);
+        }
+        result = Tcl_NewListObj (0, NULL);
+        rstype = UnknownResult;
+        rc = selectNodesQueryList (interp, node, objv[1], t, 0, xpathListLen,
+                                   mappings, &cbs, &parseVarCB, xpathCache,
+                                   result, &rstype);
+        if (!xpathCache) {
+            xpathFreeAst (t);
+        }
+        if (rc != TCL_OK) {
+            Tcl_DecrRefCount (result);
+            rc = TCL_ERROR;
+            goto cleanup;
+        }
+        if (typeVar) {
+            Tcl_SetVar(interp, typeVar, xpathResultType2string(rstype), 0);
+        }
+        Tcl_SetObjResult (interp, result);
+        rc = TCL_OK;
+        goto cleanup;
+    }
+
+    rc = xpathEval (node, node, xpathQuery, mappings, &cbs, &parseVarCB,
+                    xpathCache, &errMsg, &rs);
 
     if (rc != XPATH_OK) {
         xpathRSFree(&rs);
@@ -1638,33 +1845,32 @@ int tcldom_selectNodes (
         if (errMsg) {
             FREE(errMsg);
         }
-        if (localmapping && mappings) {
-            FREE(mappings);
-        }
-        return TCL_ERROR;
+        rc = TCL_ERROR;
+        goto cleanup;
     }
     if (errMsg) {
+        DBG(fprintf(stderr,"No error signaled but errMsg set: '%s'\n",errMsg);)
         FREE(errMsg);
     }
-    typeVar = NULL;
-    if (objc > 2) {
-        typeVar = Tcl_GetString(objv[2]);
-    }
-    type = Tcl_NewObj();
-    Tcl_IncrRefCount(type);
     DBG(fprintf(stderr, "before tcldom_xpathResultSet \n");)
-    tcldom_xpathResultSet(interp, &rs, type, Tcl_GetObjResult(interp));
+    tcldom_xpathResultSet(interp, &rs, &rstype, Tcl_GetObjResult(interp));
     DBG(fprintf(stderr, "after tcldom_xpathResultSet \n");)
     if (typeVar) {
-        Tcl_SetVar(interp,typeVar, Tcl_GetString(type), 0);
+        Tcl_SetVar(interp, typeVar, xpathResultType2string(rstype), 0);
     }
-    Tcl_DecrRefCount(type);
-
+    rc = TCL_OK;
     xpathRSFree( &rs );
-    if (localmapping && mappings) {
+
+cleanup:
+    if (localmapping) {
+        for (i = 0; i < mappingListObjLen; i++) {
+            Tcl_ListObjIndex (interp, mappingListObj, i, &objPtr1);
+            Tcl_DecrRefCount (objPtr1);
+        }
+        Tcl_DecrRefCount (mappingListObj);
         FREE (mappings);
     }
-    return TCL_OK;
+    return rc;
 }
 
 /*----------------------------------------------------------------------------
@@ -1798,14 +2004,15 @@ int tcldom_appendFromTclList (
     Tcl_Obj    *obj
 )
 {
-    int      i, rc, length, valueLength, attrLength, attrValueLength;
-    int      childListLength;
-    Tcl_Obj *lnode, *tagNameObj, *piNameObj, *valueObj,
-            *attrListObj, *attrObj, *childListObj, *childObj;
-    char    *tag_name, *pi_name, *value, *attrName, *attrValue;
-    domNode *newnode;
+    int       i, rc;
+    domLength valueLength, length, attrLength, attrValueLength;
+    domLength childListLength;
+    Tcl_Obj  *lnode, *tagNameObj, *piNameObj, *valueObj,
+             *attrListObj, *attrObj, *childListObj, *childObj;
+    char     *tag_name, *pi_name, *value, *attrName, *attrValue;
+    domNode  *newnode;
 
-    GetTcldomTSD();
+    GetTcldomDATA;
 
     /*------------------------------------------------------------------------
     |   check format of Tcl list node
@@ -1891,11 +2098,11 @@ int tcldom_appendFromTclList (
         return TCL_ERROR;
     }
     CheckName (interp, tag_name, "tag", 0);
-    newnode = domNewElementNode(node->ownerDocument, tag_name, ELEMENT_NODE);
+    newnode = domNewElementNode(node->ownerDocument, tag_name);
     domAppendChild(node, newnode);
 
     /*------------------------------------------------------------------------
-    |   create atributes
+    |   create attributes
     \-----------------------------------------------------------------------*/
     if ((rc = Tcl_ListObjIndex(interp, lnode, 1, &attrListObj)) != TCL_OK) {
         return rc;
@@ -1948,7 +2155,7 @@ int tcldom_appendFromTclList (
             return rc;
         }
     }
-    return tcldom_returnNodeObj(interp, node, 0, NULL);
+    return tcldom_setInterpAndReturnVar(interp, node, NULL);
 }
 
 
@@ -2033,6 +2240,41 @@ Tcl_Obj * tcldom_treeAsTclList (
     return Tcl_NewListObj(3, objv);
 }
 
+#if TCL_MAJOR_VERSION < 9
+static
+int tcldom_UtfToUniChar (
+    const char *src,
+    int *uniChar
+    )
+{
+    int clen;
+    Tcl_UniChar uni16;
+
+    clen = UTF8_CHAR_LEN(*src);
+    if (clen && clen < 4) {
+        clen = Tcl_UtfToUniChar (src, &uni16);
+        *uniChar = uni16;
+        return clen;
+    } else if (clen == 4) {
+        /* This resembles exactly what Tcl 9 does */
+	if (((src[1] & 0xC0) == 0x80) && ((src[2] & 0xC0) == 0x80)
+            && ((src[3] & 0xC0) == 0x80)) {
+	    /*
+	     * Four-byte-character lead byte followed by three trail bytes.
+	     */
+	    *uniChar = (((src[0] & 0x07) << 18) | ((src[1] & 0x3F) << 12)
+		    | ((src[2] & 0x3F) << 6) | (src[3] & 0x3F));
+	    if ((unsigned)(*uniChar - 0x10000) <= 0xFFFFF) {
+		return 4;
+	    }
+	}
+    }
+    *uniChar = src[0];
+    return 1;
+}
+#else
+# define tcldom_UtfToUniChar Tcl_UtfToUniChar
+#endif
 
 /*----------------------------------------------------------------------------
 |   tcldom_AppendEscaped
@@ -2043,23 +2285,23 @@ void tcldom_AppendEscaped (
     Tcl_Obj    *xmlString,
     Tcl_Channel chan,
     char       *value,
-    int         value_length,
-    int         forAttr,
-    int         escapeNonASCII,
-    int         htmlEntities,
-    int         escapeAllQuot
+    domLength   value_length,
+    int         outputFlags
 )
 {
 #define APESC_BUF_SIZE 512
 #define AP(c)  *b++ = c;
 #define AE(s)  pc1 = s; while(*pc1) *b++ = *pc1++;
-    char  buf[APESC_BUF_SIZE+80], *b, *bLimit,  *pc, *pc1, *pEnd, charRef[10];
+#define TWOCPE clen2 = UTF8_CHAR_LEN(*(pc+clen)); \
+    if (clen) tcldom_UtfToUniChar(pc+clen, &uniChar2);
+#define MCP    pc += clen; clen = clen2;
+    char  buf[APESC_BUF_SIZE+80], *b, *bLimit,  *pc, *pc1, *pEnd,
+          charRef[10];
     int   charDone, i;
-#if !TclOnly8Bits
-    int   clen = 0;
-    Tcl_UniChar uniChar;
-#endif
-
+    int   clen = 0, clen2 = 0;
+    int   unicode;
+    int   uniChar, uniChar2;
+    
     b = buf;
     bLimit = b + APESC_BUF_SIZE;
     pc = pEnd = value;
@@ -2069,314 +2311,62 @@ void tcldom_AppendEscaped (
     while (   (value_length == -1 && *pc)
            || (value_length != -1 && pc != pEnd)
     ) {
-        if ((forAttr || escapeAllQuot) && (*pc == '"')) { 
+        if ((*pc == '"') && (outputFlags & SERIALIZE_FOR_ATTR
+                             || outputFlags & SERIALIZE_ESCAPE_ALL_QUOT)) { 
             AP('&') AP('q') AP('u') AP('o') AP('t') AP(';')
         } else
         if (*pc == '&') { AP('&') AP('a') AP('m') AP('p') AP(';')
         } else
         if (*pc == '<') { AP('&') AP('l') AP('t') AP(';')
         } else
-        if (*pc == '>') { AP('&') AP('g') AP('t') AP(';')
+        if (*pc == '>' && !(outputFlags & SERIALIZE_NO_GT_ESCAPE)) {
+            AP('&') AP('g') AP('t') AP(';')
         } else
-        if (forAttr && (*pc == '\n')) { AP('&') AP('#') AP('x') AP('A') AP(';')
+        if ((*pc == '\n') && outputFlags & SERIALIZE_FOR_ATTR) {
+            AP('&') AP('#') AP('x') AP('A') AP(';')
         } else
+        if ((*pc == '\r') && outputFlags & SERIALIZE_ESCAPE_CR) {
+            AP('&') AP('#') AP('x') AP('D') AP(';')
+        } else 
+        if ((*pc == '\t') && outputFlags & SERIALIZE_ESCAPE_TAB) {
+            AP('&') AP('#') AP('x') AP('9') AP(';')
+        } else 
         {
             charDone = 0;
-            if (htmlEntities) {
+            clen = UTF8_CHAR_LEN(*pc);
+            if (outputFlags & SERIALIZE_HTML_ENTITIES) {
                 charDone = 1;
-#if TclOnly8Bits
-                switch ((unsigned int)*pc)
-#else           
-                Tcl_UtfToUniChar(pc, &uniChar);
-                switch (uniChar) 
-#endif
-                {
-                case 0240: AE("&nbsp;");    break;     
-                case 0241: AE("&iexcl;");   break;    
-                case 0242: AE("&cent;");    break;     
-                case 0243: AE("&pound;");   break;    
-                case 0244: AE("&curren;");  break;   
-                case 0245: AE("&yen;");     break;      
-                case 0246: AE("&brvbar;");  break;   
-                case 0247: AE("&sect;");    break;     
-                case 0250: AE("&uml;");     break;      
-                case 0251: AE("&copy;");    break;     
-                case 0252: AE("&ordf;");    break;     
-                case 0253: AE("&laquo;");   break;    
-                case 0254: AE("&not;");     break;      
-                case 0255: AE("&shy;");     break;      
-                case 0256: AE("&reg;");     break;      
-                case 0257: AE("&macr;");    break;     
-                case 0260: AE("&deg;");     break;      
-                case 0261: AE("&plusmn;");  break;   
-                case 0262: AE("&sup2;");    break;     
-                case 0263: AE("&sup3;");    break;     
-                case 0264: AE("&acute;");   break;    
-                case 0265: AE("&micro;");   break;    
-                case 0266: AE("&para;");    break;     
-                case 0267: AE("&middot;");  break;   
-                case 0270: AE("&cedil;");   break;    
-                case 0271: AE("&sup1;");    break;     
-                case 0272: AE("&ordm;");    break;     
-                case 0273: AE("&raquo;");   break;    
-                case 0274: AE("&frac14;");  break;   
-                case 0275: AE("&frac12;");  break;   
-                case 0276: AE("&frac34;");  break;   
-                case 0277: AE("&iquest;");  break;   
-                case 0300: AE("&Agrave;");  break;   
-                case 0301: AE("&Aacute;");  break;   
-                case 0302: AE("&Acirc;");   break;    
-                case 0303: AE("&Atilde;");  break;   
-                case 0304: AE("&Auml;");    break;     
-                case 0305: AE("&Aring;");   break;    
-                case 0306: AE("&AElig;");   break;    
-                case 0307: AE("&Ccedil;");  break;   
-                case 0310: AE("&Egrave;");  break;   
-                case 0311: AE("&Eacute;");  break;   
-                case 0312: AE("&Ecirc;");   break;    
-                case 0313: AE("&Euml;");    break;     
-                case 0314: AE("&Igrave;");  break;   
-                case 0315: AE("&Iacute;");  break;   
-                case 0316: AE("&Icirc;");   break;    
-                case 0317: AE("&Iuml;");    break;     
-                case 0320: AE("&ETH;");     break;      
-                case 0321: AE("&Ntilde;");  break;   
-                case 0322: AE("&Ograve;");  break;   
-                case 0323: AE("&Oacute;");  break;   
-                case 0324: AE("&Ocirc;");   break;    
-                case 0325: AE("&Otilde;");  break;   
-                case 0326: AE("&Ouml;");    break;     
-                case 0327: AE("&times;");   break;    
-                case 0330: AE("&Oslash;");  break;   
-                case 0331: AE("&Ugrave;");  break;   
-                case 0332: AE("&Uacute;");  break;   
-                case 0333: AE("&Ucirc;");   break;    
-                case 0334: AE("&Uuml;");    break;     
-                case 0335: AE("&Yacute;");  break;   
-                case 0336: AE("&THORN;");   break;    
-                case 0337: AE("&szlig;");   break;    
-                case 0340: AE("&agrave;");  break;   
-                case 0341: AE("&aacute;");  break;   
-                case 0342: AE("&acirc;");   break;    
-                case 0343: AE("&atilde;");  break;   
-                case 0344: AE("&auml;");    break;     
-                case 0345: AE("&aring;");   break;    
-                case 0346: AE("&aelig;");   break;    
-                case 0347: AE("&ccedil;");  break;   
-                case 0350: AE("&egrave;");  break;   
-                case 0351: AE("&eacute;");  break;   
-                case 0352: AE("&ecirc;");   break;    
-                case 0353: AE("&euml;");    break;     
-                case 0354: AE("&igrave;");  break;   
-                case 0355: AE("&iacute;");  break;   
-                case 0356: AE("&icirc;");   break;    
-                case 0357: AE("&iuml;");    break;     
-                case 0360: AE("&eth;");     break;      
-                case 0361: AE("&ntilde;");  break;   
-                case 0362: AE("&ograve;");  break;   
-                case 0363: AE("&oacute;");  break;   
-                case 0364: AE("&ocirc;");   break;    
-                case 0365: AE("&otilde;");  break;   
-                case 0366: AE("&ouml;");    break;     
-                case 0367: AE("&divide;");  break;   
-                case 0370: AE("&oslash;");  break;   
-                case 0371: AE("&ugrave;");  break;   
-                case 0372: AE("&uacute;");  break;   
-                case 0373: AE("&ucirc;");   break;    
-                case 0374: AE("&uuml;");    break;     
-                case 0375: AE("&yacute;");  break;   
-                case 0376: AE("&thorn;");   break;    
-                case 0377: AE("&yuml;");    break;     
-#if !TclOnly8Bits
-                /* "Special" chars, according to XHTML xhtml-special.ent */
-                case 338:  AE("&OElig;");   break;
-                case 339:  AE("&oelig;");   break;
-                case 352:  AE("&Scaron;");  break;
-                case 353:  AE("&scaron;");  break;
-                case 376:  AE("&Yuml;");    break;
-                case 710:  AE("&circ;");    break;
-                case 732:  AE("&tilde;");   break;
-                case 8194: AE("&ensp;");    break;
-                case 8195: AE("&emsp;");    break;
-                case 8201: AE("&thinsp;");  break;
-                case 8204: AE("&zwnj;");    break;
-                case 8205: AE("&zwj;");     break;
-                case 8206: AE("&lrm;");     break;
-                case 8207: AE("&rlm;");     break;
-                case 8211: AE("&ndash;");   break;
-                case 8212: AE("&mdash;");   break;
-                case 8216: AE("&lsquo;");   break;
-                case 8217: AE("&rsquo;");   break;
-                case 8218: AE("&sbquo;");   break;
-                case 8220: AE("&ldquo;");   break;
-                case 8221: AE("&rdquo;");   break;
-                case 8222: AE("&bdquo;");   break;
-                case 8224: AE("&dagger;");  break;
-                case 8225: AE("&Dagger;");  break;
-                case 8240: AE("&permil;");  break;
-                case 8249: AE("&lsaquo;");  break;
-                case 8250: AE("&rsaquo;");  break;
-                case 8364: AE("&euro;");    break;
-                /* "Symbol" chars, according to XHTML xhtml-symbol.ent */
-                case 402:  AE("&fnof;");    break;     
-                case 913:  AE("&Alpha;");   break;    
-                case 914:  AE("&Beta;");    break;     
-                case 915:  AE("&Gamma;");   break;    
-                case 916:  AE("&Delta;");   break;    
-                case 917:  AE("&Epsilon;"); break;  
-                case 918:  AE("&Zeta;");    break;     
-                case 919:  AE("&Eta;");     break;      
-                case 920:  AE("&Theta;");   break;    
-                case 921:  AE("&Iota;");    break;     
-                case 922:  AE("&Kappa;");   break;    
-                case 923:  AE("&Lambda;");  break;   
-                case 924:  AE("&Mu;");      break;       
-                case 925:  AE("&Nu;");      break;       
-                case 926:  AE("&Xi;");      break;       
-                case 927:  AE("&Omicron;"); break;  
-                case 928:  AE("&Pi;");      break;       
-                case 929:  AE("&Rho;");     break;      
-                case 931:  AE("&Sigma;");   break;    
-                case 932:  AE("&Tau;");     break;      
-                case 933:  AE("&Upsilon;"); break;  
-                case 934:  AE("&Phi;");     break;      
-                case 935:  AE("&Chi;");     break;      
-                case 936:  AE("&Psi;");     break;      
-                case 937:  AE("&Omega;");   break;    
-                case 945:  AE("&alpha;");   break;    
-                case 946:  AE("&beta;");    break;     
-                case 947:  AE("&gamma;");   break;    
-                case 948:  AE("&delta;");   break;    
-                case 949:  AE("&epsilon;"); break;  
-                case 950:  AE("&zeta;");    break;     
-                case 951:  AE("&eta;");     break;      
-                case 952:  AE("&theta;");   break;    
-                case 953:  AE("&iota;");    break;     
-                case 954:  AE("&kappa;");   break;    
-                case 955:  AE("&lambda;");  break;   
-                case 956:  AE("&mu;");      break;       
-                case 957:  AE("&nu;");      break;       
-                case 958:  AE("&xi;");      break;       
-                case 959:  AE("&omicron;"); break;  
-                case 960:  AE("&pi;");      break;       
-                case 961:  AE("&rho;");     break;      
-                case 962:  AE("&sigmaf;");  break;   
-                case 963:  AE("&sigma;");   break;    
-                case 964:  AE("&tau;");     break;      
-                case 965:  AE("&upsilon;"); break;  
-                case 966:  AE("&phi;");     break;      
-                case 967:  AE("&chi;");     break;      
-                case 968:  AE("&psi;");     break;      
-                case 969:  AE("&omega;");   break;    
-                case 977:  AE("&thetasym;");break; 
-                case 978:  AE("&upsih;");   break;    
-                case 982:  AE("&piv;");     break;      
-                case 8226: AE("&bull;");    break;     
-                case 8230: AE("&hellip;");  break;   
-                case 8242: AE("&prime;");   break;    
-                case 8243: AE("&Prime;");   break;    
-                case 8254: AE("&oline;");   break;    
-                case 8260: AE("&frasl;");   break;    
-                case 8472: AE("&weierp;");  break;   
-                case 8465: AE("&image;");   break;    
-                case 8476: AE("&real;");    break;     
-                case 8482: AE("&trade;");   break;    
-                case 8501: AE("&alefsym;"); break;  
-                case 8592: AE("&larr;");    break;     
-                case 8593: AE("&uarr;");    break;     
-                case 8594: AE("&rarr;");    break;     
-                case 8595: AE("&darr;");    break;     
-                case 8596: AE("&harr;");    break;     
-                case 8629: AE("&crarr;");   break;    
-                case 8656: AE("&lArr;");    break;     
-                case 8657: AE("&uArr;");    break;     
-                case 8658: AE("&rArr;");    break;     
-                case 8659: AE("&dArr;");    break;     
-                case 8660: AE("&hArr;");    break;     
-                case 8704: AE("&forall;");  break;   
-                case 8706: AE("&part;");    break;     
-                case 8707: AE("&exist;");   break;    
-                case 8709: AE("&empty;");   break;    
-                case 8711: AE("&nabla;");   break;    
-                case 8712: AE("&isin;");    break;     
-                case 8713: AE("&notin;");   break;    
-                case 8715: AE("&ni;");      break;       
-                case 8719: AE("&prod;");    break;     
-                case 8721: AE("&sum;");     break;      
-                case 8722: AE("&minus;");   break;    
-                case 8727: AE("&lowast;");  break;   
-                case 8730: AE("&radic;");   break;    
-                case 8733: AE("&prop;");    break;     
-                case 8734: AE("&infin;");   break;    
-                case 8736: AE("&ang;");     break;      
-                case 8743: AE("&and;");     break;      
-                case 8744: AE("&or;");      break;       
-                case 8745: AE("&cap;");     break;      
-                case 8746: AE("&cup;");     break;      
-                case 8747: AE("&int;");     break;      
-                case 8756: AE("&there4;");  break;   
-                case 8764: AE("&sim;");     break;      
-                case 8773: AE("&cong;");    break;     
-                case 8776: AE("&asymp;");   break;    
-                case 8800: AE("&ne;");      break;       
-                case 8801: AE("&equiv;");   break;    
-                case 8804: AE("&le;");      break;       
-                case 8805: AE("&ge;");      break;       
-                case 8834: AE("&sub;");     break;      
-                case 8835: AE("&sup;");     break;      
-                case 8836: AE("&nsub;");    break;     
-                case 8838: AE("&sube;");    break;     
-                case 8839: AE("&supe;");    break;     
-                case 8853: AE("&oplus;");   break;    
-                case 8855: AE("&otimes;");  break;   
-                case 8869: AE("&perp;");    break;     
-                case 8901: AE("&sdot;");    break;     
-                case 8968: AE("&lceil;");   break;    
-                case 8969: AE("&rceil;");   break;    
-                case 8970: AE("&lfloor;");  break;   
-                case 8971: AE("&rfloor;");  break;   
-                case 9001: AE("&lang;");    break;     
-                case 9002: AE("&rang;");    break;     
-                case 9674: AE("&loz;");     break;      
-                case 9824: AE("&spades;");  break;   
-                case 9827: AE("&clubs;");   break;    
-                case 9829: AE("&hearts;");  break;   
-                case 9830: AE("&diams;");   break;    
-#endif                    
+                tcldom_UtfToUniChar(pc, &uniChar);
+                switch (uniChar) {
+                    #include "HTML5ent.inc"
                 default: charDone = 0; 
                 }
-#if !TclOnly8Bits
                 if (charDone) {
-                    clen = UTF8_CHAR_LEN(*pc);
                     pc += (clen - 1);
                 }
-#endif
             }
-#if TclOnly8Bits
-            if (!charDone) {
-                if (escapeNonASCII && ((unsigned char)*pc > 127)) {
-                    AP('&') AP('#')
-                    sprintf(charRef, "%d", (unsigned char)*pc);
-                    for (i = 0; i < 3; i++) {
-                        AP(charRef[i]);
-                    }
-                    AP(';')
-                } else {
-                    AP(*pc);
-                }
-            }
-#else
             if (!charDone) {
                 if ((unsigned char)*pc > 127) {
-                    clen = UTF8_CHAR_LEN(*pc);
                     if (!clen) {
                         domPanic("tcldom_AppendEscaped: can only handle "
-                                 "UTF-8 chars up to 3 bytes length");
+                                 "UTF-8 chars up to 4 bytes length");
                     }
-                    if (escapeNonASCII) {
-                        Tcl_UtfToUniChar(pc, &uniChar);
+                    if (clen == 4 || outputFlags & SERIALIZE_ESCAPE_NON_ASCII) {
+                        if (clen == 4) {
+                            unicode = ((pc[0] & 0x07) << 18) 
+                                + ((pc[1] & 0x3F) << 12)
+                                + ((pc[2] & 0x3F) <<  6) 
+                                + (pc[3] & 0x3F);
+                        } else if (clen == 3) {
+                            unicode = ((pc[0] & 0x0F) << 12) 
+                                + ((pc[1] & 0x3F) << 6)
+                                + (pc[2] & 0x3F);
+                        } else {
+                            unicode = ((pc[0] & 0x1F) << 6) 
+                                + (pc[1] & 0x3F);
+                        }
                         AP('&') AP('#')
-                            sprintf(charRef, "%d", uniChar);
+                        sprintf(charRef, "%d", unicode);
                         for (i = 0; i < (int)strlen(charRef); i++) {
                             AP(charRef[i]);
                         }
@@ -2393,16 +2383,15 @@ void tcldom_AppendEscaped (
                     AP(*pc);
                 }
             }
-#endif
         }
         if (b >= bLimit) {
-            writeChars(xmlString, chan, buf, b - buf);
+            writeChars(xmlString, chan, buf, (domLength)(b - buf));
             b = buf;
         }
         pc++;
     }
     if (b > buf) {
-        writeChars(xmlString, chan, buf, b - buf);
+        writeChars(xmlString, chan, buf, (domLength)(b - buf));
     }
 }
 
@@ -2440,15 +2429,19 @@ void tcldom_treeAsHTML (
     int          escapeNonASCII,
     int          htmlEntities,
     int          doctypeDeclaration,
-    int          noEscaping
+    int          noEscaping,
+    int          onlyContents,
+    int          breakLines
 )
 {
-    int          empty, scriptTag;
+    int          empty, scriptTag, outputFlags = 0;
     domNode     *child;
     domAttrNode *attrs;
     domDocument *doc;
     char         tag[80], attrName[80];
 
+    if (escapeNonASCII) outputFlags = SERIALIZE_ESCAPE_NON_ASCII;
+    if (htmlEntities) outputFlags |= SERIALIZE_HTML_ENTITIES;
     if (node->nodeType == DOCUMENT_NODE) {
         doc = (domDocument*) node;
         if (doctypeDeclaration && doc->documentElement) {
@@ -2480,7 +2473,8 @@ void tcldom_treeAsHTML (
         child = doc->rootNode->firstChild;
         while (child) {
             tcldom_treeAsHTML(htmlString, child, chan, escapeNonASCII,
-                              htmlEntities, doctypeDeclaration, 0);
+                              htmlEntities, doctypeDeclaration, 0, 0,
+                              breakLines);
             child = child->nextSibling;
         }
         return;
@@ -2505,8 +2499,8 @@ void tcldom_treeAsHTML (
         } else {
             tcldom_AppendEscaped(htmlString, chan,
                                  ((domTextNode*)node)->nodeValue,
-                                 ((domTextNode*)node)->valueLength, 0,
-                                 escapeNonASCII, htmlEntities, 0);
+                                 ((domTextNode*)node)->valueLength,
+                                 outputFlags);
         }
         return;
     }
@@ -2518,9 +2512,10 @@ void tcldom_treeAsHTML (
         } else {
             tcldom_AppendEscaped(htmlString, chan,
                                  ((domTextNode*)node)->nodeValue,
-                                 ((domTextNode*)node)->valueLength, 0,
-                                 escapeNonASCII, htmlEntities, 0);
+                                 ((domTextNode*)node)->valueLength,
+                                 outputFlags);
         }
+        return;
     }
 
     if (node->nodeType == COMMENT_NODE) {
@@ -2533,10 +2528,6 @@ void tcldom_treeAsHTML (
     }
 
     tcldom_tolower(node->nodeName, tag, 80);
-    writeChars(htmlString, chan, "<", 1);
-    writeChars(htmlString, chan, tag, -1);
-
-
     /*-----------------------------------------------------------
     |   check for HTML tags, that must be handled special:
     |   empty tags and script tags (todo: HTML tags with
@@ -2546,44 +2537,52 @@ void tcldom_treeAsHTML (
     empty = 0;
     scriptTag = 0;
     switch (tag[0]) {
-        case 'a':  if (!strcmp(tag,"area"))       empty = 1; break;
-        case 'b':  if (!strcmp(tag,"br")     ||
-                       !strcmp(tag,"base")   ||
-                       !strcmp(tag,"basefont"))   empty = 1;
-        case 'c':  if (!strcmp(tag,"col"))        empty = 1; break;
-        case 'f':  if (!strcmp(tag,"frame"))      empty = 1; break;
-        case 'h':  if (!strcmp(tag,"hr"))         empty = 1; break;
-        case 'i':  if (!strcmp(tag,"img")    ||
-                       !strcmp(tag,"input")  ||
-                       !strcmp(tag,"isindex"))    empty = 1; break;
-        case 'l':  if (!strcmp(tag,"link"))       empty = 1; break;
-        case 'm':  if (!strcmp(tag,"meta"))       empty = 1; break;
-        case 'p':  if (!strcmp(tag,"param"))      empty = 1; break;
-        case 's':  if (!strcmp(tag,"script") ||     
-                       !strcmp(tag,"style"))  scriptTag = 1; break;
+    case 'a':  if (!strcmp(tag,"area"))       {empty = 1;} break;
+    case 'b':  if (!strcmp(tag,"br")     ||
+                   !strcmp(tag,"base")   ||
+                   !strcmp(tag,"basefont"))   {empty = 1;} break;
+    case 'c':  if (!strcmp(tag,"col"))        {empty = 1;} break;
+    case 'f':  if (!strcmp(tag,"frame"))      {empty = 1;} break;
+    case 'h':  if (!strcmp(tag,"hr"))         {empty = 1;} break;
+    case 'i':  if (!strcmp(tag,"img")    ||
+                   !strcmp(tag,"input")  ||
+                   !strcmp(tag,"isindex"))    {empty = 1;} break;
+    case 'l':  if (!strcmp(tag,"link"))       {empty = 1;} break;
+    case 'm':  if (!strcmp(tag,"meta"))       {empty = 1;} break;
+    case 'p':  if (!strcmp(tag,"param"))      {empty = 1;} break;
+    case 's':  if (!strcmp(tag,"script") ||     
+                   !strcmp(tag,"style"))  {scriptTag = 1;} break;
     }
 
+    if (!onlyContents) {
+        writeChars(htmlString, chan, "<", 1);
+        writeChars(htmlString, chan, tag, -1);
 
-    attrs = node->firstAttr;
-    while (attrs) {
-        tcldom_tolower(attrs->nodeName, attrName, 80);
-        writeChars(htmlString, chan, " ", 1);
-        writeChars (htmlString, chan, attrName, -1);
-        writeChars(htmlString, chan, "=\"", 2);
-        tcldom_AppendEscaped(htmlString, chan, attrs->nodeValue, -1, 1,
-                             escapeNonASCII, htmlEntities, 0);
-        writeChars(htmlString, chan, "\"", 1);
-        attrs = attrs->nextSibling;
+        attrs = node->firstAttr;
+        while (attrs) {
+            tcldom_tolower(attrs->nodeName, attrName, 80);
+            writeChars(htmlString, chan, " ", 1);
+            writeChars (htmlString, chan, attrName, -1);
+            writeChars(htmlString, chan, "=\"", 2);
+            tcldom_AppendEscaped(htmlString, chan, attrs->nodeValue, -1,
+                                 outputFlags | SERIALIZE_FOR_ATTR);
+            writeChars(htmlString, chan, "\"", 1);
+            attrs = attrs->nextSibling;
+        }
+        if (breakLines) {
+            writeChars(htmlString, chan, "\n>", 2);
+        } else {
+            writeChars(htmlString, chan, ">", 1);
+        }
     }
-    writeChars(htmlString, chan, ">", 1);
-
-
+    
     if (empty) {
         /* strange ! should not happen ! */
         child = node->firstChild;
         while (child != NULL) {
             tcldom_treeAsHTML(htmlString, child, chan, escapeNonASCII,
-                              htmlEntities, doctypeDeclaration, scriptTag);
+                              htmlEntities, doctypeDeclaration, scriptTag, 0,
+                              breakLines);
             child = child->nextSibling;
         }
         return;
@@ -2597,7 +2596,8 @@ void tcldom_treeAsHTML (
         }
         while (child != NULL) {
             tcldom_treeAsHTML(htmlString, child, chan, escapeNonASCII,
-                               htmlEntities, doctypeDeclaration, scriptTag);
+                              htmlEntities, doctypeDeclaration, scriptTag, 0,
+                              breakLines);
             child = child->nextSibling;
         }
         if ((node->firstChild != NULL) && (node->firstChild != node->lastChild)
@@ -2605,9 +2605,11 @@ void tcldom_treeAsHTML (
             writeChars(htmlString, chan, "\n", 1);
         }
     }
-    writeChars(htmlString, chan, "</", 2);
-    writeChars(htmlString, chan, tag, -1);
-    writeChars(htmlString, chan, ">",  1);
+    if (!onlyContents) {
+        writeChars(htmlString, chan, "</", 2);
+        writeChars(htmlString, chan, tag, -1);
+        writeChars(htmlString, chan, ">",  1);
+    }
 }
 
 
@@ -2623,10 +2625,10 @@ void tcldom_treeAsXML (
     int         level,
     int         doIndent,
     Tcl_Channel chan,
-    int         escapeNonASCII,
-    int         doctypeDeclaration,
+    Tcl_Obj    *encString,
     int         cdataChild,
-    int         escapeAllQuot
+    int         outputFlags,
+    int         indentAttrs
 )
 {
     domAttrNode   *attrs;
@@ -2638,9 +2640,28 @@ void tcldom_treeAsXML (
     Tcl_HashEntry *h;
     Tcl_DString    dStr;
 
+    if (outputFlags & SERIALIZE_XML_DECLARATION) {
+        outputFlags &= ~SERIALIZE_XML_DECLARATION;
+        writeChars(xmlString, chan, "<?xml version=\"1.0\"", 19);
+        if (encString) {
+            writeChars(xmlString, chan, " encoding=\"", 11);
+            writeChars(xmlString, chan,
+                       Tcl_GetString(encString), -1);
+            writeChars(xmlString, chan, "\"", 1);
+        } else if (node->nodeType == DOCUMENT_NODE &&
+                   ((domDocument*) node)->doctype &&
+                   ((domDocument*) node)->doctype->encoding) {
+            writeChars(xmlString, chan, " encoding=\"", 11);
+            writeChars(xmlString, chan,
+                       ((domDocument*) node)->doctype->encoding, -1);
+            writeChars(xmlString, chan, "\"", 1);
+        }
+        writeChars(xmlString, chan, "?>\n", 3);
+    }
     if (node->nodeType == DOCUMENT_NODE) {
         doc = (domDocument*) node;
-        if (doctypeDeclaration && doc->documentElement) {
+        if (outputFlags & SERIALIZE_DOCTYPE_DECLARATION
+            && doc->documentElement) {
             writeChars(xmlString, chan, "<!DOCTYPE ", 10);
             writeChars(xmlString, chan, doc->documentElement->nodeName, -1);
             if (   doc->doctype 
@@ -2670,8 +2691,7 @@ void tcldom_treeAsXML (
         child = doc->rootNode->firstChild;
         while (child) {
             tcldom_treeAsXML(xmlString, child, indent, level, doIndent, chan,
-                             escapeNonASCII, doctypeDeclaration, 0,
-                             escapeAllQuot);
+                             NULL, 0, outputFlags, indentAttrs);
             child = child->nextSibling;
         }
         return;
@@ -2684,21 +2704,21 @@ void tcldom_treeAsXML (
             start = p = ((domTextNode*)node)->nodeValue;
             while (i < ((domTextNode*)node)->valueLength) {
                 if (*p == ']') {
-                    p++; i++;;
+                    p++; i++;
                     if (i >= ((domTextNode*)node)->valueLength) break;
                     if (*p == ']') {
-                        p++; i++;;
+                        p++; i++;
                         if (i >= ((domTextNode*)node)->valueLength) break;
                         if (*p == '>') {
-                            writeChars(xmlString, chan, start, p-start);
+                            writeChars(xmlString, chan, start, (domLength)(p-start));
                             writeChars(xmlString, chan, "]]><![CDATA[>", 13);
                             start = p+1;
                         }
                     }
                 }
-                p++; i++;;
+                p++; i++;
             }
-            writeChars(xmlString, chan, start, p-start);
+            writeChars(xmlString, chan, start, (domLength)(p-start));
             writeChars(xmlString, chan, "]]>", 3);
         } else {
             if (node->nodeFlags & DISABLE_OUTPUT_ESCAPING) {
@@ -2707,8 +2727,8 @@ void tcldom_treeAsXML (
             } else {
                 tcldom_AppendEscaped(xmlString, chan,
                                      ((domTextNode*)node)->nodeValue,
-                                     ((domTextNode*)node)->valueLength, 0,
-                                     escapeNonASCII, 0, escapeAllQuot);
+                                     ((domTextNode*)node)->valueLength,
+                                     outputFlags);
             }
         }
         return;
@@ -2723,8 +2743,14 @@ void tcldom_treeAsXML (
     }
 
     if ((indent != -1) && doIndent) {
-        for(i=0; i<level; i++) {
-            writeChars(xmlString, chan, "        ", indent);
+        if (outputFlags & SERIALIZE_INDENT_WITH_TAB) {
+            for(i=0; i<level; i++) {
+                writeChars(xmlString, chan, "\t", 1);
+            }
+        } else {
+            for(i=0; i<level; i++) {
+                writeChars(xmlString, chan, "        ", indent);
+            }
         }
     }
 
@@ -2756,12 +2782,32 @@ void tcldom_treeAsXML (
 
     attrs = node->firstAttr;
     while (attrs) {
-        writeChars(xmlString, chan, " ", 1);
+        if (indentAttrs > -1) {
+            writeChars(xmlString, chan, "\n", 1);
+            if ((indent != -1) && doIndent) {
+                if (outputFlags & SERIALIZE_INDENT_WITH_TAB) {
+                    for(i=0; i<level; i++) {
+                        writeChars(xmlString, chan, "\t", 1);
+                    }
+                } else {
+                    for(i=0; i<level; i++) {
+                        writeChars(xmlString, chan, "        ", indent);
+                    }
+                }
+                if (outputFlags & SERIALIZE_INDENT_ATTR_WITH_TAB) {
+                    writeChars(xmlString, chan, "\t", 1);
+                } else {
+                    writeChars(xmlString, chan, "        ", indentAttrs);
+                }
+            }
+        } else {
+            writeChars(xmlString, chan, " ", 1);
+        }
         writeChars(xmlString, chan, attrs->nodeName, -1);
         writeChars(xmlString, chan, "=\"", 2);
         tcldom_AppendEscaped(xmlString, chan, attrs->nodeValue, 
-                             attrs->valueLength, 1, escapeNonASCII, 0,
-                             escapeAllQuot);
+                             attrs->valueLength,
+                             outputFlags | SERIALIZE_FOR_ATTR);
         writeChars(xmlString, chan, "\"", 1);
         attrs = attrs->nextSibling;
     }
@@ -2810,8 +2856,7 @@ void tcldom_treeAsXML (
             }
             first = 0;
             tcldom_treeAsXML(xmlString, child, indent, level+1, doIndent,
-                             chan, escapeNonASCII, doctypeDeclaration,
-                             cdataChild, escapeAllQuot);
+                             chan, NULL, cdataChild, outputFlags, indentAttrs);
             doIndent = 0;
             if (  (child->nodeType == ELEMENT_NODE)
                 ||(child->nodeType == PROCESSING_INSTRUCTION_NODE)
@@ -2825,14 +2870,32 @@ void tcldom_treeAsXML (
 
     if (first) {
         if (indent != -1) {
-            writeChars(xmlString, chan, "/>\n", 3);
+            if (outputFlags & SERIALIZE_NO_EMPTY_ELEMENT_TAG) {
+                writeChars (xmlString, chan, "></", 3);
+                writeChars(xmlString, chan, node->nodeName, -1);
+                writeChars(xmlString, chan, ">\n", 2);
+            } else {
+                writeChars(xmlString, chan, "/>\n", 3);
+            }
         } else {
-            writeChars(xmlString, chan, "/>",   2);
+            if (outputFlags & SERIALIZE_NO_EMPTY_ELEMENT_TAG) {
+                writeChars (xmlString, chan, "></", 3);
+                writeChars(xmlString, chan, node->nodeName, -1);
+                writeChars(xmlString, chan, ">", 1);
+            } else {
+                writeChars(xmlString, chan, "/>",   2);
+            }
         }
     } else {
         if ((indent != -1) && hasElements) {
-            for(i=0; i<level; i++) {
-                writeChars(xmlString, chan, "        ", indent);
+            if (outputFlags & SERIALIZE_INDENT_WITH_TAB) {
+                for(i=0; i<level; i++) {
+                    writeChars(xmlString, chan, "\t", 1);
+                }
+            } else {
+                for(i=0; i<level; i++) {
+                    writeChars(xmlString, chan, "        ", indent);
+                }
             }
         }
         writeChars (xmlString, chan, "</", 2);
@@ -2843,6 +2906,658 @@ void tcldom_treeAsXML (
             writeChars(xmlString, chan, ">",   1);
         }
     }
+}
+
+/*----------------------------------------------------------------------------
+|   tcldom_AppendEscapedJSON
+|
+\---------------------------------------------------------------------------*/
+static
+void tcldom_AppendEscapedJSON (
+    Tcl_Obj    *jstring,
+    Tcl_Channel chan,
+    char       *value,
+    domLength   value_length
+)
+{
+    char  buf[APESC_BUF_SIZE+80], *b, *bLimit,  *pc, *pEnd;
+    int   i;
+    int   clen = 0;
+
+    b = buf;
+    bLimit = b + APESC_BUF_SIZE;
+    pc = pEnd = value;
+    if (value_length != -1) {
+        pEnd = pc + value_length;
+    }
+    AP('"');
+    while (
+        (value_length == -1 && *pc)
+        || (value_length != -1 && pc != pEnd)
+    ) {
+        clen = UTF8_CHAR_LEN(*pc);
+        if (!clen) {
+            /* This would be invalid utf-8 encoding. */
+            clen = 1;
+        }
+        if (clen == 1) {
+            if (*pc == '\\') {
+                AP('\\'); AP('\\');
+            } else if (*pc == '"') {
+                AP('\\'); AP('"');
+            } else if (*pc == '\b') {
+                AP('\\'); AP('b');
+            } else if (*pc == '\f') {
+                AP('\\'); AP('f');
+            } else if (*pc == '\n') {
+                AP('\\'); AP('n');
+            } else if (*pc == '\r') {
+                AP('\\'); AP('r');
+            } else if (*pc == '\t') {
+                AP('\\'); AP('t');
+            } else if ((unsigned char)*pc < 0x20) {
+                AP('\\'); AP('u'); AP('0'); AP('0');
+                AP('0' + (*pc>>4));
+                AP("0123456789abcdef"[*pc&0xf]);
+            } else {
+                AP(*pc);
+            }
+            pc++;
+        } else {
+            if ((unsigned char)*pc == 0xC0 && (unsigned char)*(pc+1) == 0x80) {
+                AP('\\');AP('u');AP('0');AP('0');AP('0');AP('0');
+                pc++;pc++;
+            } else {
+                for (i = 0; i < clen; i++) {
+                    AP(*pc);
+                    pc++;
+                }
+            }
+        }
+        if (b >= bLimit) {
+            writeChars(jstring, chan, buf, (domLength)(b - buf));
+            b = buf;
+        }
+    }
+    AP('"');
+    writeChars(jstring, chan, buf, (domLength)(b - buf));
+}
+
+static
+void tcldom_childrenAsJSON (
+    Tcl_Obj     *jstring,
+    domNode     *node, /* Must be an ELEMENT_NODE */
+    Tcl_Channel  channel,
+    int          indent,
+    int          outputFlags,
+    int          level,
+    int          inside
+    )
+{
+    domNode   *child, *nextChild;
+    int i, effectivParentType = 0;
+    int first = 1;
+
+    child = node->firstChild;
+    while (child
+           && child->nodeType != TEXT_NODE
+           && child->nodeType != ELEMENT_NODE) {
+        child = child->nextSibling;
+    }
+
+    if (node->info == JSON_ARRAY || node->info == JSON_OBJECT) {
+        effectivParentType = node->info;
+    } else if (child == NULL) {
+        /* Need 'heuristic rule' to decide, what to do. */
+        switch (inside) {
+        case JSON_OBJECT:
+            /* The children to serialize are the value of an object member. */
+            /* No content at all. This could be an empty string,
+             * an empty object or an empty array. We default to
+             * empty string. */
+            writeChars(jstring, channel, "\"\"",2);
+            return;
+        case JSON_START:
+        case JSON_ARRAY:
+            /* The children we are serializing are the value of an
+             * array element. The node is a container for either a
+             * (nested, in case of JSON_ARRAY) array or an object. */
+            /* Look, if the name of the container gives a hint.*/
+            if (strcmp (node->nodeName, JSON_ARRAY_CONTAINER)==0) {
+                effectivParentType = JSON_ARRAY;
+                break;
+            }
+            /* If we here, heuristics didn't helped. We have to
+             * default to something. Let's say ... */
+            effectivParentType = JSON_OBJECT;
+            break;
+        }
+    } else {
+        if (child->nodeType == ELEMENT_NODE) {
+            /* The first 'relevant' child node is ELEMENT_NODE */
+            effectivParentType = JSON_OBJECT;
+            if (inside == JSON_ARRAY) {
+                /* Though, if we inside of an array and the node name
+                 * of the first 'relevant' child is the array
+                 * container element, we assume an array (with a
+                 * nested array as first value of that array. */
+                if (strcmp (child->nodeName, JSON_ARRAY_CONTAINER))
+                    effectivParentType = JSON_ARRAY;
+            }
+        } else {
+            /* If we are here, the first 'relevant' child is a
+             * text node. If there is any other 'relevant' child,
+             * we assume the value to be an array. Otherwise (only
+             * single 'relevant' child is a text node), this is
+             * any of string, true, false null. Child may have a
+             * type hint. */
+            nextChild = child->nextSibling;
+            while (nextChild
+                   && nextChild->nodeType != TEXT_NODE
+                   && nextChild->nodeType != ELEMENT_NODE) {
+                nextChild = nextChild->nextSibling;
+            }
+            if (nextChild) {
+                effectivParentType = JSON_ARRAY;
+            } else {
+                /* Exactly one 'relevant' child node, a text node;
+                 * serialize it as simple token value. */
+                tcldom_treeAsJSON (jstring, child, channel, indent,
+                                   outputFlags, level, JSON_ARRAY);
+                return;
+            }
+        }
+    }
+        
+    switch (effectivParentType) {
+    case JSON_ARRAY:
+        writeChars(jstring, channel, "[",1);
+        while (child) {
+            if (first) {
+                first = 0;
+                level++;
+            } else {
+                writeChars(jstring, channel, ",", 1);
+            }
+            if (indent > -1) {
+                writeChars(jstring, channel, "\n", 1);
+                if (outputFlags & SERIALIZE_INDENT_WITH_TAB) {
+                    for (i = 0; i < level; i++) {
+                        writeChars(jstring, channel, "\t", 1);
+                    }
+                } else {
+                    for (i = 0; i < level; i++) {
+                        writeChars(jstring, channel, "        ", indent);
+                    }
+                }
+            }
+            tcldom_treeAsJSON (jstring, child, channel, indent,
+                               outputFlags, level, JSON_ARRAY);
+            child = child->nextSibling;
+            while (child
+                   && child->nodeType != TEXT_NODE
+                   && child->nodeType != ELEMENT_NODE) {
+                child = child->nextSibling;
+            }
+        }
+        if (indent > -1 && first == 0) {
+            writeChars(jstring, channel, "\n", 1);
+            level--;
+            if (outputFlags & SERIALIZE_INDENT_WITH_TAB) {
+                for (i = 0; i < level; i++) {
+                    writeChars(jstring, channel, "\t", 1);
+                }
+            } else {
+                for (i = 0; i < level; i++) {
+                    writeChars(jstring, channel, "        ", indent);
+                }
+            }
+        }
+        writeChars(jstring, channel, "]",1);
+        break;
+    case JSON_OBJECT:
+        writeChars(jstring, channel, "{",1);
+        while (child) {
+            if (first) {
+                first = 0;
+                level++;
+            } else {
+                writeChars(jstring, channel, ",", 1);
+            }
+            if (indent > -1) {
+                writeChars(jstring, channel, "\n", 1);
+                if (outputFlags & SERIALIZE_INDENT_WITH_TAB) {
+                    for (i = 0; i < level; i++) {
+                        writeChars(jstring, channel, "\t", 1);
+                    }
+                } else {
+                    for (i = 0; i < level; i++) {
+                        writeChars(jstring, channel, "        ", indent);
+                    }
+                }
+            }
+            tcldom_treeAsJSON (jstring, child, channel, indent,
+                               outputFlags, level, JSON_OBJECT);
+            child = child->nextSibling;
+            /* Inside of a JSON_OBJECT, only element children make
+             * semantically sense. */
+            while (child && child->nodeType != ELEMENT_NODE) {
+                child = child->nextSibling;
+            }
+        }
+        if (indent > -1 && first == 0) {
+            writeChars(jstring, channel, "\n", 1);
+            level--;
+            if (outputFlags & SERIALIZE_INDENT_WITH_TAB) {
+                for (i = 0; i < level; i++) {
+                    writeChars(jstring, channel, "\t", 1);
+                }
+            } else {
+                for (i = 0; i < level; i++) {
+                    writeChars(jstring, channel, "        ", indent);
+                }
+            }
+        }
+        writeChars(jstring, channel, "}",1);
+        break;
+    default:
+        break;
+    }
+}
+
+
+/*----------------------------------------------------------------------------
+|   tcldom_treeAsJSON
+|
+\---------------------------------------------------------------------------*/
+static
+void tcldom_treeAsJSON (
+    Tcl_Obj     *jstring,
+    domNode     *node,  /* Must not be NULL */
+    Tcl_Channel  channel,
+    int          indent,
+    int          outputFlags,
+    int          level,
+    int          inside
+    )
+{
+    domTextNode *textNode;
+    Tcl_Obj *valueObj;
+    int boolVal;
+    
+    switch (node->nodeType) {
+    case TEXT_NODE:
+        if (inside == JSON_OBJECT) {
+            /* We're inside a JSON object. A text node can not be
+             * meaningful interpreted as member of an object. Ignore
+             * the node */
+            return;
+        }
+        textNode = (domTextNode *) node;
+        switch (node->info) {
+        case JSON_NUMBER:
+            /* Check, if the text value is a JSON number and fall back
+             * to string token, if not. This is to ensure, the
+             * serialization is always a valid JSON string. */
+            if (isJSONNumber (textNode->nodeValue, textNode->valueLength)) {
+                writeChars(jstring, channel, textNode->nodeValue,
+                           textNode->valueLength);
+            } else {
+                tcldom_AppendEscapedJSON (jstring, channel,
+                                          textNode->nodeValue,
+                                          textNode->valueLength);
+            }
+            break;
+        case JSON_NULL:
+            writeChars(jstring, channel, "null",4);
+            break;
+        case JSON_TRUE:
+            writeChars(jstring, channel, "true",4);
+            break;
+        case JSON_FALSE:
+            writeChars(jstring, channel, "false",5);
+            break;
+        case JSON_BOOLEAN:
+            valueObj = Tcl_NewStringObj (textNode->nodeValue,
+                                         textNode->valueLength);
+            if (Tcl_GetBooleanFromObj(NULL, valueObj, &boolVal) == TCL_OK) {
+                if (boolVal) {
+                    writeChars(jstring, channel, "true",4);
+                } else {
+                    writeChars(jstring, channel, "false",5);
+                }
+                Tcl_DecrRefCount (valueObj);
+                break;
+            }
+            Tcl_DecrRefCount (valueObj);
+            /* Fall through */
+        case JSON_STRING:
+            /* Fall through */
+        default:
+            tcldom_AppendEscapedJSON (jstring, channel,
+                                      textNode->nodeValue,
+                                      textNode->valueLength);
+            break;
+        };
+        return;
+    case ELEMENT_NODE:
+        switch (inside) {
+        case JSON_OBJECT:
+            /* Write the member name and recurse to the children for
+             * the value. */
+            tcldom_AppendEscapedJSON (jstring, channel,
+                                      node->nodeName, -1);
+            writeChars (jstring, channel, ":", 1);
+            if (indent > -1 || outputFlags & SERIALIZE_INDENT_WITH_TAB) {
+                writeChars (jstring, channel, " ", 1);
+            }
+            tcldom_childrenAsJSON (jstring, node, channel, indent,
+                                 outputFlags, level, inside);
+            break;
+        case JSON_ARRAY:
+            /* Since we're already inside of an array, the element can
+               only be interpreted as a container for a nested JSON
+               object or array. */
+            tcldom_childrenAsJSON (jstring, node, channel, indent,
+                                 outputFlags, level, inside);
+            break;
+        case JSON_START:
+            tcldom_childrenAsJSON (jstring, node, channel, indent,
+                                 outputFlags, level, inside);            
+            break;
+        }
+        return;
+    default:
+        /* Any other node types (COMMENT_NODE, CDATA_SECTION_NODE, 
+           PROCESSING_INSTRUCTION_NODE) are ignored. */
+        return;
+    }
+}
+
+/*----------------------------------------------------------------------------
+|   tcldom_treeAsTclValueWorker
+|
+\---------------------------------------------------------------------------*/
+static
+Tcl_Obj * tcldom_treeAsTclValueWorker (
+    Tcl_Interp *interp,
+    domNode    *node,
+    int         parentType    
+    )
+{
+    domNode *this;
+    domTextNode *textNode;
+    Tcl_Obj *resultObj, *nameObj, *valueObj;
+
+    this = node->firstChild;
+    switch (node->info) {
+    case JSON_ARRAY:
+        resultObj = Tcl_NewListObj (0, NULL);
+        while (this) {
+            if (this->nodeType != ELEMENT_NODE && this->nodeType != TEXT_NODE) {
+                this = this->nextSibling;
+                continue;
+            }
+            if (this->nodeType == TEXT_NODE) {
+                textNode = (domTextNode *)this;
+                valueObj = Tcl_NewStringObj (textNode->nodeValue,
+                                             textNode->valueLength);
+            } else {
+                valueObj = tcldom_treeAsTclValueWorker (interp, this, JSON_ARRAY);
+            }
+            Tcl_ListObjAppendElement (interp, resultObj, valueObj);
+            this = this->nextSibling;            
+        }
+        break;
+    case JSON_OBJECT:
+        resultObj = Tcl_NewDictObj ();
+        while (this) {
+            if (this->nodeType != ELEMENT_NODE) {
+                /* There are no valid TEXT_NODE elements as children
+                 * of a JSON_OBJECT. */
+                this = this->nextSibling;
+                continue;
+            }
+            valueObj = tcldom_treeAsTclValueWorker (interp, this, JSON_OBJECT);
+            nameObj = Tcl_NewStringObj (this->nodeName, -1);
+            Tcl_IncrRefCount (nameObj);
+            Tcl_DictObjPut (interp, resultObj, nameObj, valueObj);
+            Tcl_DecrRefCount (nameObj);
+            this = this->nextSibling;
+        }
+        break;
+    case 0:
+        while (this) {
+            if (this->nodeType != TEXT_NODE) {
+                this = this->nextSibling;
+                continue;
+            }
+            /* We take the first text child */
+            break;
+        }
+        if (this) {
+            textNode = (domTextNode *)this;
+            resultObj = Tcl_NewStringObj (textNode->nodeValue,
+                                         textNode->valueLength);
+        } else {
+            resultObj = Tcl_NewObj ();
+        }
+        break;
+    default:
+        DBG (fprintf (stderr, "tcldom_treeAsTclValueWorker: Should not reach that!"));
+        resultObj = Tcl_NewObj ();     
+        break;
+    }
+    return resultObj;
+}
+
+/*----------------------------------------------------------------------------
+|   tcldom_treeAsTclValue
+|
+\---------------------------------------------------------------------------*/
+static int
+tcldom_treeAsTclValue (
+    Tcl_Interp *interp,
+    domNode    *node,
+    Tcl_Obj    *var_name
+    )
+{
+    char        *type;
+    int          typelen;
+    Tcl_Obj     *resultObj;
+    domTextNode *textnode;
+    
+    if (var_name) {
+        if (node->nodeType == ELEMENT_NODE) {
+            if (node->info == JSON_OBJECT) {
+                type = "dict";
+                typelen = 4;
+            } else if (node->info == JSON_ARRAY) {
+                type = "list";
+                typelen = 4;
+            } else {
+                type = "string";
+                typelen = 6;
+            }
+        } else {
+            type = "string";
+            typelen = 6;
+        }
+        if (!Tcl_ObjSetVar2 (interp, var_name, NULL,
+                             Tcl_NewStringObj (type, typelen),
+                             TCL_LEAVE_ERR_MSG)) {
+            return TCL_ERROR;
+        }
+    }
+    if (node->nodeType == ELEMENT_NODE) {
+        resultObj = tcldom_treeAsTclValueWorker (interp, node, node->info);
+    } else if (node->nodeType == TEXT_NODE) {
+        textnode = (domTextNode*)node;
+        resultObj = Tcl_NewStringObj (textnode->nodeValue,
+                                      textnode->valueLength);
+    } else {
+        resultObj = Tcl_NewObj ();
+    }
+    Tcl_SetObjResult (interp, resultObj);
+    return TCL_OK;
+}
+
+typedef struct 
+{
+    Tcl_Obj  *object;
+    Tcl_Obj  *array;
+    Tcl_Obj  *null;
+    Tcl_Obj  *trueVal;
+    Tcl_Obj  *falseVal;
+    Tcl_Obj  *number;
+    Tcl_Obj  *string;
+} asTypedListTypes;
+
+
+/*----------------------------------------------------------------------------
+|   tcldom_treeAsTypedList
+|
+\---------------------------------------------------------------------------*/
+static Tcl_Obj*
+tcldom_treeAsTypedListWorker (
+    domNode    *node,          /* Must be ELEMENT_NODE or TEXT_NODE */
+    const asTypedListTypes *c  /* c for string constants */
+    )
+{
+    Tcl_Obj *listObj, *resultObj = Tcl_NewListObj (0, NULL);
+    domNode *child, *childchild;
+    domTextNode *textNode;
+
+    if (node->nodeType == ELEMENT_NODE) {
+        switch (node->info) {
+        case JSON_ARRAY:
+            listObj = Tcl_NewListObj (0, NULL);
+            child = node->firstChild;
+            while (child) {
+                if (child->nodeType == ELEMENT_NODE
+                    || child->nodeType == TEXT_NODE) {
+                    Tcl_ListObjAppendElement (
+                        NULL, listObj, tcldom_treeAsTypedListWorker (child, c)
+                        );
+                }
+                child = child->nextSibling;
+            }
+            Tcl_ListObjAppendElement(NULL, resultObj, c->array);
+            Tcl_ListObjAppendElement(NULL, resultObj, listObj);
+            break;
+        case JSON_OBJECT:
+            listObj = Tcl_NewListObj (0, NULL);
+            child = node->firstChild;
+            while (child) {
+                Tcl_ListObjAppendElement(NULL, listObj,
+                                         Tcl_NewStringObj(child->nodeName, -1));
+                if (child->nodeType == ELEMENT_NODE) {
+                    if (child->info == 0) {
+                        childchild = child->firstChild;
+                        while (childchild) {
+                            if (childchild->nodeType == TEXT_NODE) {
+                                Tcl_ListObjAppendElement(
+                                    NULL, listObj,
+                                    tcldom_treeAsTypedListWorker (
+                                        childchild, c));
+                                break;
+                            }
+                            childchild = childchild->nextSibling;
+                        }
+                    } else {
+                        Tcl_ListObjAppendElement(NULL, listObj,
+                                                 tcldom_treeAsTypedListWorker (
+                                                     child, c));
+                    }
+                }
+                child = child->nextSibling;
+            }
+            Tcl_ListObjAppendElement(NULL, resultObj, c->object);
+            Tcl_ListObjAppendElement(NULL, resultObj, listObj);
+            break;
+        }
+    } else {
+        /* Text node */
+        switch (node->info) {
+        case JSON_NULL:
+            Tcl_ListObjAppendElement (NULL, resultObj, c->null);
+            break;
+        case JSON_TRUE:
+            Tcl_ListObjAppendElement (NULL, resultObj, c->trueVal);
+            break;
+        case JSON_FALSE:
+            Tcl_ListObjAppendElement (NULL, resultObj, c->falseVal);
+            break;
+        case JSON_NUMBER:
+            textNode = (domTextNode *)node;
+            if (isJSONNumber (textNode->nodeValue, textNode->valueLength)) {
+                Tcl_ListObjAppendElement(NULL, resultObj, c->number);
+                Tcl_ListObjAppendElement(
+                    NULL, resultObj, Tcl_NewStringObj(textNode->nodeValue,
+                                                      textNode->valueLength));
+                break;
+            }
+            /* fall through */
+        case JSON_STRING:
+        default:
+            textNode = (domTextNode *)node;
+            Tcl_ListObjAppendElement(NULL, resultObj, c->string);
+            Tcl_ListObjAppendElement(
+                NULL, resultObj, Tcl_NewStringObj(textNode->nodeValue,
+                                                  textNode->valueLength));
+            break;
+        }
+    }
+    return resultObj;
+}
+
+static void
+tcldom_treeAsTypedList (
+    Tcl_Interp *interp,
+    domNode    *node
+    )
+{
+    asTypedListTypes c;
+    
+    if (node->nodeType != ELEMENT_NODE && node->nodeType != TEXT_NODE) {
+        Tcl_ResetResult (interp);
+        return;
+    }
+
+    c.object = Tcl_NewStringObj ("OBJECT", 6);
+    c.array = Tcl_NewStringObj ("ARRAY", 5);
+    c.null = Tcl_NewStringObj ("NULL", 4);
+    c.trueVal = Tcl_NewStringObj ("TRUE", 4);
+    c.falseVal = Tcl_NewStringObj ("FALSE", 5);
+    c.number = Tcl_NewStringObj ("NUMBER", 6);
+    c.string = Tcl_NewStringObj ("STRING", 6);
+
+    Tcl_IncrRefCount (c.object);
+    Tcl_IncrRefCount (c.array);
+    Tcl_IncrRefCount (c.null);
+    Tcl_IncrRefCount (c.trueVal);
+    Tcl_IncrRefCount (c.falseVal);
+    Tcl_IncrRefCount (c.number);
+    Tcl_IncrRefCount (c.string);
+
+    if (node->nodeType == ELEMENT_NODE
+        && node->info == 0
+        && node->firstChild->nodeType == TEXT_NODE) {
+        /* Either a value only json document or a OBJECT propertiy
+         * element node.*/ 
+        node = node->firstChild;
+    }
+    
+    Tcl_SetObjResult (interp, 
+                      tcldom_treeAsTypedListWorker (node, &c));
+
+    Tcl_DecrRefCount (c.object);
+    Tcl_DecrRefCount (c.array);
+    Tcl_DecrRefCount (c.null);
+    Tcl_DecrRefCount (c.trueVal);
+    Tcl_DecrRefCount (c.falseVal);
+    Tcl_DecrRefCount (c.number);
+    Tcl_DecrRefCount (c.string);
 }
 
 /*----------------------------------------------------------------------------
@@ -2887,48 +3602,45 @@ static int serializeAsXML (
     domNode    *node,
     Tcl_Interp *interp,
     int         objc,
-    Tcl_Obj    *CONST objv[]
+    Tcl_Obj    *const objv[]
 )
 {
     char          *channelId, prefix[MAX_PREFIX_LEN];
     const char    *localName;
-    int            indent, mode, escapeNonASCII = 0, doctypeDeclaration = 0;
-    int            optionIndex, cdataChild, escapeAllQuot = 0;
-    Tcl_Obj       *resultPtr;
+    int            indent, mode, boolVal;
+    int            outputFlags = 0;
+    int            optionIndex, cdataChild;
+    Tcl_Obj       *resultPtr, *encString = NULL;
     Tcl_Channel    chan = (Tcl_Channel) NULL;
     Tcl_HashEntry *h;
     Tcl_DString    dStr;
+    int            indentAttrs = -1;
 
-    static CONST84 char *asXMLOptions[] = {
+    static const char *asXMLOptions[] = {
         "-indent", "-channel", "-escapeNonASCII", "-doctypeDeclaration",
-        "-escapeAllQuot", 
+        "-xmlDeclaration", "-encString", "-escapeAllQuot", "-indentAttrs",
+        "-nogtescape", "-noEmptyElementTag", "-escapeCR", "-escapeTab",
         NULL
     };
     enum asXMLOption {
         m_indent, m_channel, m_escapeNonASCII, m_doctypeDeclaration,
-        m_escapeAllQuot
+        m_xmlDeclaration, m_encString, m_escapeAllQuot, m_indentAttrs,
+        m_nogtescape, m_noEmptyElementTag, m_escapeCR, m_escapeTab
     };
     
-    if (objc > 10) {
-        Tcl_WrongNumArgs(interp, 2, objv,
-                         "?-indent <0..8>? ?-channel <channelID>? "
-                         "?-escapeNonASCII? ?-escapeAllQuot? "
-                         "?-doctypeDeclaration <boolean>?");
-        return TCL_ERROR;
-    }
     indent = 4;
     while (objc > 2) {
         if (Tcl_GetIndexFromObj(interp, objv[2], asXMLOptions, "option", 0,
                                &optionIndex) != TCL_OK) {
-            return TCL_ERROR;
+            goto cleanup;
         }
         switch ((enum asXMLOption) optionIndex) {
 
         case m_indent:
             if (objc < 4) {
                 SetResult("-indent must have an argument "
-                          "(0..8 or 'no'/'none')");
-                return TCL_ERROR;
+                          "(0..8 or 'no'/'none'/'tabs')");
+                goto cleanup;
             }
             if (strcmp("none", Tcl_GetString(objv[3]))==0) {
                 indent = -1;
@@ -2936,10 +3648,40 @@ static int serializeAsXML (
             else if (strcmp("no", Tcl_GetString(objv[3]))==0) {
                 indent = -1;
             }
-            else if (Tcl_GetIntFromObj(interp, objv[3], &indent) != TCL_OK) {
-                SetResult( "indent must be an integer (0..8) or 'no'/'none'");
-                return TCL_ERROR;
+            else if (strcmp("tabs", Tcl_GetString(objv[3]))==0) {
+                outputFlags |= SERIALIZE_INDENT_WITH_TAB;
             }
+            else if (Tcl_GetIntFromObj(interp, objv[3], &indent) != TCL_OK) {
+                SetResult( "indent must be an integer (0..8) or "
+                           "'no'/'none'/'tabs'");
+                goto cleanup;
+            }
+            objc -= 2;
+            objv += 2;
+            break;
+
+        case m_indentAttrs:
+            if (objc < 4) {
+                SetResult("-indentAttrs must have an argument "
+                          "(0..8 or 'no'/'none'/'tabs')");
+                goto cleanup;
+            }
+            if (strcmp("none", Tcl_GetString(objv[3]))==0) {
+                indentAttrs = -1;
+            }
+            else if (strcmp("no", Tcl_GetString(objv[3]))==0) {
+                indentAttrs = -1;
+            }
+            else if (strcmp("tabs", Tcl_GetString(objv[3]))==0) {
+                outputFlags |= SERIALIZE_INDENT_ATTR_WITH_TAB;
+            }
+            else if (Tcl_GetIntFromObj(interp, objv[3], &indentAttrs) != TCL_OK) {
+                SetResult( "indentAttrs must be an integer (0..8) or "
+                           "'no'/'none'/'tabs'");
+                goto cleanup;
+            }
+            if (indentAttrs > 8) indentAttrs = 8;
+            if (indentAttrs < 0) indentAttrs = 0;
             objc -= 2;
             objv += 2;
             break;
@@ -2947,25 +3689,25 @@ static int serializeAsXML (
         case m_channel:
             if (objc < 4) {
                 SetResult("-channel must have a channeldID as argument");
-                return TCL_ERROR;
+                goto cleanup;
             }
             channelId = Tcl_GetString(objv[3]);
             chan = Tcl_GetChannel(interp, channelId, &mode);
             if (chan == (Tcl_Channel) NULL) {
                 SetResult("-channel must have a channeldID as argument");
-                return TCL_ERROR;
+                goto cleanup;
             }
             if ((mode & TCL_WRITABLE) == 0) {
                 Tcl_AppendResult(interp, "channel \"", channelId,
-                                "\" wasn't opened for writing", (char*)NULL);
-                return TCL_ERROR;
+                                "\" is not opened for writing", (char*)NULL);
+                goto cleanup;
             }
             objc -= 2;
             objv += 2;
             break;
 
         case m_escapeNonASCII:
-            escapeNonASCII = 1;
+            outputFlags |= SERIALIZE_ESCAPE_NON_ASCII;
             objc--;
             objv++;
             break;
@@ -2974,23 +3716,78 @@ static int serializeAsXML (
             if (node->nodeType != DOCUMENT_NODE) {
                 SetResult("-doctypeDeclaration as flag to the method "
                           "'asXML' is only allowed for domDocCmds");
-                return TCL_ERROR;
+                goto cleanup;
             }
             if (objc < 4) {
                 SetResult("-doctypeDeclaration must have a boolean value "
                           "as argument");
-                return TCL_ERROR;
+                goto cleanup;
             }
-            if (Tcl_GetBooleanFromObj(interp, objv[3], &doctypeDeclaration)
+            if (Tcl_GetBooleanFromObj(interp, objv[3], &boolVal)
                 != TCL_OK) {
-                return TCL_ERROR;
+                goto cleanup;
             }
+            if (boolVal) outputFlags |= SERIALIZE_DOCTYPE_DECLARATION;
             objc -= 2;
             objv += 2;
             break;
 
+        case m_xmlDeclaration:
+            if (objc < 4) {
+                SetResult("-xmlDeclaration must have a boolean value "
+                          "as argument");
+                goto cleanup;
+            }
+            if (Tcl_GetBooleanFromObj(interp, objv[3], &boolVal)
+                != TCL_OK) {
+                goto cleanup;
+            }
+            if (boolVal) outputFlags |= SERIALIZE_XML_DECLARATION;
+            objc -= 2;
+            objv += 2;
+            break;
+
+        case m_encString:
+            if (objc < 4) {
+                SetResult("-encString must have a string "
+                          "as argument");
+                goto cleanup;
+            }
+            if (encString) {
+                Tcl_DecrRefCount(encString);
+            }
+            encString = objv[3];
+            Tcl_IncrRefCount(encString);
+            objc -= 2;
+            objv += 2;
+            break;
+            
         case m_escapeAllQuot:
-            escapeAllQuot = 1;
+            outputFlags |= SERIALIZE_ESCAPE_ALL_QUOT;
+            objc -= 1;
+            objv += 1;
+            break;
+
+        case m_nogtescape:
+            outputFlags |= SERIALIZE_NO_GT_ESCAPE;
+            objc -= 1;
+            objv += 1;
+            break;
+
+        case m_noEmptyElementTag:
+            outputFlags |= SERIALIZE_NO_EMPTY_ELEMENT_TAG;
+            objc -= 1;
+            objv += 1;
+            break;
+
+        case m_escapeCR:
+            outputFlags |= SERIALIZE_ESCAPE_CR;
+            objc -= 1;
+            objv += 1;
+            break;
+
+        case m_escapeTab:
+            outputFlags |= SERIALIZE_ESCAPE_TAB;
             objc -= 1;
             objv += 1;
             break;
@@ -3023,9 +3820,379 @@ static int serializeAsXML (
             cdataChild = 1;
         }
     }
-    tcldom_treeAsXML(resultPtr, node, indent, 0, 1, chan, escapeNonASCII,
-                     doctypeDeclaration, cdataChild, escapeAllQuot);
+    tcldom_treeAsXML(resultPtr, node, indent, 0, 1, chan, encString,
+                     cdataChild, outputFlags, indentAttrs);
     Tcl_SetObjResult(interp, resultPtr);
+    if (encString) {
+        Tcl_DecrRefCount(encString);
+    }
+    return TCL_OK;
+cleanup:
+    if (encString) {
+        Tcl_DecrRefCount(encString);
+    }
+    return TCL_ERROR;
+}
+
+static int compareNSAtts (
+    domAttrNode *a,
+    domAttrNode *b
+    ) 
+{
+    if (strcmp (a->nodeName, "xmlns") == 0) {
+        return -1;
+    } else if (strcmp (b->nodeName, "xmlns") == 0) {
+        return 1;
+    }
+    return (strcmp (&a->nodeName[6], &b->nodeName[6]));
+}
+
+static int compareAtts (
+    domAttrNode *a,
+    domAttrNode *b
+    ) 
+{
+    domNS *ans, *bns;
+    domDocument *doc;
+    const char *alocalname, *blocalname;
+    int res;
+
+
+    if (a->nodeFlags & IS_NS_NODE) {
+        if (b->nodeFlags & IS_NS_NODE) {
+            return compareNSAtts (a, b);
+        } else {
+            return -1;
+        }
+    } else {
+        if (a->nodeFlags & IS_NS_NODE) {
+            return 1;
+        }
+    }
+    if (a->namespace) {
+        if (b->namespace) {
+            doc = a->parentNode->ownerDocument;
+            ans = domGetNamespaceByIndex (doc, a->namespace);
+            bns = domGetNamespaceByIndex (doc, b->namespace);
+            res = strcmp (ans->uri, bns->uri);
+            if (res == 0) {
+                alocalname = domGetLocalName (a->nodeName);
+                blocalname = domGetLocalName (b->nodeName);
+                return strcmp (alocalname, blocalname);
+            } else {
+                return res;
+            }
+        } else {
+            return 1;
+        }
+    } else {
+        if (b->namespace) {
+            return -1;
+        } else {
+            alocalname = domGetLocalName (a->nodeName);
+            blocalname = domGetLocalName (b->nodeName);
+            return strcmp (alocalname, blocalname);
+        }
+    }
+}
+
+static domAttrNode* mergeAtt (
+    domAttrNode *a,
+    int len_a,
+    domAttrNode *b,
+    int len_b
+    ) 
+{
+    domAttrNode *start, *head;
+    int pos_a = 0;
+    int pos_b = 0;
+
+    
+    if (!len_a) {
+        return b;
+    }
+    if (!len_b) {
+        return a;
+    }
+    if (compareAtts (a, b) < 0) {
+        pos_a++;
+        start = a;
+        a = a->nextSibling;
+    } else {
+        pos_b++;
+        start = b;
+        b = b->nextSibling;
+    }
+    head = start;
+    while (pos_a < len_a && pos_b < len_b) {
+        if (compareAtts (a, b) < 0) {
+            pos_a++;
+            head->nextSibling = a;
+            head = a;
+            a = a->nextSibling;
+        } else {
+            pos_b++;
+            head->nextSibling = b;
+            head = b;
+            b = b->nextSibling;
+        }
+    }
+    while (pos_a < len_a) {
+        pos_a++;
+        head->nextSibling = a;
+        head = a;
+        a = a->nextSibling;
+    }
+    while (pos_b < len_b) {
+        pos_b++;
+        head->nextSibling = b;
+        head = b;
+        b = b->nextSibling;
+    }
+    head->nextSibling = NULL;
+    return start;
+}
+
+
+static domAttrNode* mergeSortAtt (
+    domAttrNode *attr,
+    int len
+    )
+{
+    domAttrNode *attr_a, *attr_b;
+    int half, count = 1;
+
+    if (len <= 1) {
+        return attr;
+    }
+    half = len/2;
+    attr_b = attr->nextSibling;
+    while (count < half) {
+        attr_b = attr_b->nextSibling;
+        count++;
+    }
+    attr_a = attr;
+    return mergeAtt (mergeSortAtt (attr_a, half), half,
+                     mergeSortAtt (attr_b, len - half), len - half);
+}
+    
+    
+static void
+treeAsCanonicalXML (
+    Tcl_Obj  *xmlString,
+    domNode  *node,
+    Tcl_Channel chan,
+    int comments,
+    domAttrNode **attOrderArray,
+    int  *lengthAttOrderArray
+    )
+{
+    domAttrNode   *attr, *thisAtt = NULL, *previousAtt, *attOrder;
+    domNode       *child;
+    domDocument   *doc;
+    domNS         *ns, *ns1;
+    int            outputFlags = SERIALIZE_ESCAPE_CR, attNr = 0;
+
+    switch (node->nodeType) {
+    case ELEMENT_NODE:
+        writeChars(xmlString, chan, "<", 1);
+        writeChars(xmlString, chan, node->nodeName, -1);
+    restartAttOrder:
+        attOrder = *attOrderArray;
+        attr = node->firstAttr;
+        if (attr) {
+            doc = node->ownerDocument;
+            /* Attribute sort: It would be possible to sort the
+             * attributes linked list in place, but this would mean
+             * that two asXML serializations with an asCanonicalXML
+             * serialization inbetween may be different, which would
+             * be surprsing. */
+            while (attr) {
+                if(attr->nodeFlags & IS_NS_NODE) {
+                    ns = domGetNamespaceByIndex(doc, attr->namespace);
+                    ns1 = domLookupPrefix (node->parentNode, ns->prefix);
+                    if (ns1) {
+                        if (strcmp (ns->uri, ns1->uri) == 0) {
+                            /* Namespace declaration already in scope,
+                             * suppress it */
+                            attr = attr->nextSibling;
+                            continue;
+                        }
+                    } else {
+                        if (ns->uri[0] == '\0') {
+                            /* This is a superfluous unsetting of the
+                             * default namespace because there isn't
+                             * default namespace in scope. */
+                            attr = attr->nextSibling;
+                            continue;
+                        }
+                    }
+                }
+                if (attNr >= *lengthAttOrderArray) {
+                    FREE (*attOrderArray);
+                    *attOrderArray = MALLOC (sizeof (domAttrNode)
+                                            * *lengthAttOrderArray * 2);
+                    *lengthAttOrderArray *= 2;
+                    attNr = 0;
+                    goto restartAttOrder;
+                }
+
+                thisAtt = memcpy (&attOrder[attNr], attr,
+                                  sizeof (domAttrNode));
+                if (attNr) {
+                    previousAtt = &attOrder[attNr-1];
+                    previousAtt->nextSibling = thisAtt;
+                }
+                attNr++;
+                attr = attr->nextSibling;
+            }
+            if (attNr && thisAtt) {
+                thisAtt->nextSibling = NULL;
+            }
+            attr = mergeSortAtt (attOrderArray[0], attNr) ;
+            while (attr) {
+                writeChars(xmlString, chan, " ", 1);
+                writeChars(xmlString, chan, attr->nodeName, -1);
+                writeChars(xmlString, chan, "=\"", 2);
+                tcldom_AppendEscaped(xmlString, chan, attr->nodeValue, 
+                                     attr->valueLength,
+                                     outputFlags
+                                     | SERIALIZE_FOR_ATTR
+                                     | SERIALIZE_NO_GT_ESCAPE
+                                     | SERIALIZE_ESCAPE_TAB);
+                writeChars(xmlString, chan, "\"", 1);
+                attr = attr->nextSibling;
+            }
+        }
+        writeChars(xmlString, chan, ">", 1);
+        child = node->firstChild;
+        while (child != NULL) {
+            treeAsCanonicalXML (xmlString, child, chan, comments,
+                                attOrderArray, lengthAttOrderArray);
+            child = child->nextSibling;
+        }
+        writeChars(xmlString, chan, "</", 2);
+        writeChars(xmlString, chan, node->nodeName, -1);
+        writeChars(xmlString, chan, ">", 1);
+        break;
+    case TEXT_NODE:
+    case CDATA_SECTION_NODE:
+        tcldom_AppendEscaped(xmlString, chan,
+                             ((domTextNode*)node)->nodeValue,
+                             ((domTextNode*)node)->valueLength,
+                             outputFlags);
+        break;
+    case COMMENT_NODE:
+        if (comments) {
+            writeChars(xmlString, chan, "<!--", 4);
+            writeChars(xmlString, chan, ((domTextNode*)node)->nodeValue,
+                       ((domTextNode*)node)->valueLength);
+            writeChars(xmlString, chan, "-->", 3);
+        }
+        break;
+    case PROCESSING_INSTRUCTION_NODE:
+        writeChars(xmlString, chan, "<?", 2);
+        writeChars(xmlString, chan, 
+                    ((domProcessingInstructionNode*)node)->targetValue,
+                    ((domProcessingInstructionNode*)node)->targetLength);
+        if (((domProcessingInstructionNode*)node)->dataLength) {
+            writeChars(xmlString, chan, " ", 1);
+            writeChars(xmlString, chan, 
+                       ((domProcessingInstructionNode*)node)->dataValue,
+                       ((domProcessingInstructionNode*)node)->dataLength);
+        }
+        writeChars(xmlString, chan, "?>", 2);
+        break;
+    default:
+        /* Nothing to output */
+        break;
+    }
+    return;
+}
+
+
+/*----------------------------------------------------------------------------
+|   serializeAsCanonicalXML
+|
+\---------------------------------------------------------------------------*/
+static int serializeAsCanonicalXML (
+    domNode    *node,
+    Tcl_Interp *interp,
+    int         objc,
+    Tcl_Obj    *const objv[]
+)
+{
+    int optionIndex, mode, comments = 0, first= 1;
+    int lengthAttOrderArray = C14N_ATTR_SORT_SIZE_INIT;
+    Tcl_Channel chan = NULL;
+    domNode *docChild;
+    Tcl_Obj *resultObj;
+    domAttrNode *attOrderArray;
+
+    static const char *asCanonicalXMLOptions[] = {
+        "-channel", "-comments", NULL
+    };
+    enum asCanonicalXMLOption {
+        m_channel, m_comments
+    };
+    
+    while (objc > 3) {
+        if (Tcl_GetIndexFromObj(interp, objv[2], asCanonicalXMLOptions,
+                                "option", 0, &optionIndex) != TCL_OK) {
+            return TCL_ERROR;
+        }
+        switch ((enum asCanonicalXMLOption) optionIndex) {
+        case m_channel:
+            chan = Tcl_GetChannel (interp, Tcl_GetString (objv[3]), &mode);
+            if (chan == NULL) {
+                SetResult("the -channel option must have a Tcl channel"
+                          " argument");
+                return TCL_ERROR;
+            }
+            if ((mode & TCL_WRITABLE) == 0) {
+                SetResult ("channel is not opened for writing");
+                return TCL_ERROR;
+            }
+            objc -= 2;
+            objv += 2;
+            break;
+            
+        case m_comments:
+            if (Tcl_GetBooleanFromObj(interp, objv[3], &comments) != TCL_OK) {
+                return TCL_ERROR;
+            }
+            objc -= 2;
+            objv += 2;
+            break;
+        }
+    }
+        
+    if (objc > 2) {
+        SetResult ("unexpected argument(s) after options");
+        return TCL_ERROR;
+    }
+    attOrderArray = (domAttrNode *) MALLOC (sizeof (domAttrNode)
+                                            * C14N_ATTR_SORT_SIZE_INIT);
+    if (node->nodeType == DOCUMENT_NODE) {
+        docChild = ((domDocument*)node)->rootNode->firstChild;
+        resultObj = Tcl_GetObjResult (interp);
+        while (docChild) {
+            if (first) {
+                first = 0;
+            } else {
+                if ((docChild->nodeType != COMMENT_NODE) || comments) {
+                    writeChars(resultObj, chan, "\n", 1);
+                }
+            }
+            treeAsCanonicalXML(resultObj, docChild, chan, comments,
+                               &attOrderArray, &lengthAttOrderArray);
+            docChild = docChild->nextSibling;
+        }
+    } else {
+        treeAsCanonicalXML(Tcl_GetObjResult (interp), node, chan, comments,
+                           &attOrderArray, &lengthAttOrderArray);
+    }
+    FREE (attOrderArray);
     return TCL_OK;
 }
 
@@ -3037,27 +4204,29 @@ static int serializeAsHTML (
     domNode    *node,
     Tcl_Interp *interp,
     int         objc,
-    Tcl_Obj    *CONST objv[]
+    Tcl_Obj    *const objv[]
 )
 {
     char       *channelId;
     int         optionIndex, mode, escapeNonASCII = 0, htmlEntities = 0;
-    int         doctypeDeclaration = 0;
+    int         doctypeDeclaration = 0, onlyContents = 0, breakLines = 0;
     Tcl_Obj    *resultPtr;
     Tcl_Channel chan = (Tcl_Channel) NULL;
 
-    static CONST84 char *asHTMLOptions[] = {
+    static const char *asHTMLOptions[] = {
         "-channel", "-escapeNonASCII", "-htmlEntities", "-doctypeDeclaration",
-        NULL
+        "-onlyContents", "-breakLines", NULL        
     };
     enum asHTMLOption {
-        m_channel, m_escapeNonASCII, m_htmlEntities, m_doctypeDeclaration
+        m_channel, m_escapeNonASCII, m_htmlEntities, m_doctypeDeclaration,
+        m_onlyContents, m_breakLines
     };
     
-    if (objc > 8) {
+    if (objc > 10) {
         Tcl_WrongNumArgs(interp, 2, objv,
                          "?-channel <channelId>? ?-escapeNonASCII? "
-                         "?-htmlEntities? ?-doctypeDeclaration <boolean>?");
+                         "?-htmlEntities? ?-doctypeDeclaration <boolean>? "
+                         "?-onlyContents? ?-breakLines?");
         return TCL_ERROR;
     }
     while (objc > 2) {
@@ -3117,11 +4286,123 @@ static int serializeAsHTML (
             objc -= 2;
             objv += 2;
             break;
+ 
+        case m_onlyContents:
+            onlyContents = 1;
+            objc--;
+            objv++;
+            break;
+
+        case m_breakLines:
+            breakLines = 1;
+            objc--;
+            objv++;
+            break;
         }
     }
     resultPtr = Tcl_NewStringObj("", 0);
     tcldom_treeAsHTML(resultPtr, node, chan, escapeNonASCII, htmlEntities,
-                      doctypeDeclaration, 0);
+                      doctypeDeclaration, 0, onlyContents, breakLines);
+    Tcl_AppendResult(interp, Tcl_GetString(resultPtr), NULL);
+    Tcl_DecrRefCount(resultPtr);
+    return TCL_OK;
+}
+
+/*----------------------------------------------------------------------------
+|   serializeAsJSON
+|
+\---------------------------------------------------------------------------*/
+static int serializeAsJSON (
+    domNode    *node,
+    Tcl_Interp *interp,
+    int         objc,
+    Tcl_Obj    *const objv[]
+)
+{
+    char       *channelId;
+    int         optionIndex, mode, outputFlags = 0, indent = -1;
+    Tcl_Obj    *resultPtr;
+    Tcl_Channel chan = (Tcl_Channel) NULL;
+
+    static const char *asJSONOptions[] = {
+        "-channel", "-indent",
+        NULL
+    };
+    enum asJSONOption {
+        m_channel, m_indent
+    };
+
+    if (node->nodeType != ELEMENT_NODE) {
+        SetResult("Not an element node.\n");
+        return TCL_ERROR;
+    }
+    
+    if (objc > 5) {
+        Tcl_WrongNumArgs(interp, 2, objv,
+                         "?-channel <channelId>? "
+                         "?-indent <none,0..8>?");
+        return TCL_ERROR;
+    }
+    while (objc > 2) {
+        if (Tcl_GetIndexFromObj(interp, objv[2], asJSONOptions, "option", 
+                                0, &optionIndex) != TCL_OK) {
+            return TCL_ERROR;
+        }
+        switch ((enum asJSONOption) optionIndex) {
+
+        case m_channel:
+            if (objc < 4) {
+                SetResult("-channel must have a channeldID as argument");
+                return TCL_ERROR;
+            }
+            channelId = Tcl_GetString(objv[3]);
+            chan = Tcl_GetChannel(interp, channelId, &mode);
+            if (chan == (Tcl_Channel) NULL) {
+                SetResult("-channel must have a channeldID as argument");
+                return TCL_ERROR;
+            }
+            if ((mode & TCL_WRITABLE) == 0) {
+                Tcl_AppendResult(interp, "channel \"", channelId,
+                                "\" wasn't opened for writing", (char*)NULL);
+                return TCL_ERROR;
+            }
+            objc -= 2;
+            objv += 2;
+            break;
+
+        case m_indent:
+            if (objc < 4) {
+                SetResult("-indent must have an argument "
+                          "(0..8 or 'no'/'none')");
+                return TCL_ERROR;
+            }
+            if (strcmp("none", Tcl_GetString(objv[3]))==0) {
+                indent = -1;
+            }
+            else if (strcmp("no", Tcl_GetString(objv[3]))==0) {
+                indent = -1;
+            }
+            else if (strcmp("tabs", Tcl_GetString(objv[3]))==0) {
+                /* User wants indentation */
+                indent = 0;
+                outputFlags |= SERIALIZE_INDENT_WITH_TAB;
+            }
+            else if (Tcl_GetIntFromObj(interp, objv[3], &indent) != TCL_OK) {
+                SetResult( "indent must be an integer (0..8) or 'no'/'none'");
+                return TCL_ERROR;
+            } else if (indent < 0 || indent > 8) {
+                SetResult( "indent must be an integer (0..8) or 'no'/'none'");
+                return TCL_ERROR;
+            }
+                
+            objc -= 2;
+            objv += 2;
+            break;
+        }
+    }
+    resultPtr = Tcl_NewStringObj("", 0);
+    tcldom_treeAsJSON(resultPtr, node, chan, indent, outputFlags, 0,
+                      JSON_START);
     Tcl_AppendResult(interp, Tcl_GetString(resultPtr), NULL);
     Tcl_DecrRefCount(resultPtr);
     return TCL_OK;
@@ -3135,7 +4416,7 @@ static int cdataSectionElements (
     domDocument *doc,
     Tcl_Interp  *interp,
     int          objc,
-    Tcl_Obj     *CONST objv[] 
+    Tcl_Obj     *const objv[] 
     )
 {
     int result, hnew;
@@ -3221,53 +4502,61 @@ static int cdataSectionElements (
 |   selectNodesNamespaces
 |
 \---------------------------------------------------------------------------*/
-static int selectNodesNamespaces (
-    domDocument *doc,
+int tcldom_prefixNSlist (
+    char      ***prefixnsPtr,
     Tcl_Interp  *interp,
     int          objc,
-    Tcl_Obj     *CONST objv[] 
+    Tcl_Obj     *const objv[],
+    const char  *methodName
     )
 {
-    int      len, i, result;
+    char   **prefixns = *prefixnsPtr;
+    domLength len, i;
+    int result;
     Tcl_Obj *objPtr, *listPtr;
 
-    CheckArgs (2,3,2, "?prefixUriList?");
-    if (objc == 3) {
-        result = Tcl_ListObjLength (interp, objv[2], &len);
-        if (result != TCL_OK || (len % 2) != 0) {
-            SetResult ("The optional argument to the selectNodesNamespaces"
-                       " method must be a 'prefix namespace' pairs list");
-            return TCL_ERROR;
-        }
-        i = 0;
-        if (doc->prefixNSMappings) {
-            while (doc->prefixNSMappings[i]) {
-                FREE (doc->prefixNSMappings[i]);
-                i++;
-            }
-        }
-        if (i < len + 1) {
-            if (doc->prefixNSMappings) FREE (doc->prefixNSMappings);
-            doc->prefixNSMappings = MALLOC (sizeof (char*)*(len+1));
-        }
-        for (i = 0; i < len; i++) {
-            Tcl_ListObjIndex (interp, objv[2], i, &objPtr);
-            doc->prefixNSMappings[i] = tdomstrdup (Tcl_GetString (objPtr));
-        }
-        doc->prefixNSMappings[len] = NULL;
-        Tcl_SetObjResult (interp, objv[2]);
-    } else {
+    i = 0;
+    if (objc == 1) {
+        if (!prefixns) return TCL_OK;
         listPtr = Tcl_NewListObj (0, NULL);
         i = 0;
-        if (doc->prefixNSMappings) {
-            while (doc->prefixNSMappings[i]) {
-                objPtr = Tcl_NewStringObj (doc->prefixNSMappings[i], -1);
-                Tcl_ListObjAppendElement (interp, listPtr, objPtr);
-                i++;
-            }
+        while (prefixns[i]) {
+            Tcl_ListObjAppendElement (
+                interp, listPtr, Tcl_NewStringObj (prefixns[i], -1)
+                );
+            i++;
         }
         Tcl_SetObjResult (interp, listPtr);
+        return TCL_OK;
     }
+    result = Tcl_ListObjLength (interp, objv[1], &len);
+    if (result != TCL_OK || (len % 2) != 0) {
+        SetResult3 ("The optional argument to ", methodName, 
+                   " must be a 'prefix namespace' pairs list");
+        return TCL_ERROR;
+    }
+    if (prefixns) {
+        while (prefixns[i]) {
+            FREE (prefixns[i]);
+            i++;
+        }
+    }
+    if (len == 0) {
+        FREE (prefixns);
+        *prefixnsPtr = NULL;
+        return TCL_OK;
+    }
+    if (i < len + 1) {
+        if (prefixns) FREE (prefixns);
+        prefixns = MALLOC (sizeof (char*) * (len+1));
+        *prefixnsPtr = prefixns;
+    }
+    for (i = 0; i < len; i++) {
+        Tcl_ListObjIndex (interp, objv[1], i, &objPtr);
+        prefixns[i] = tdomstrdup (Tcl_GetString (objPtr));
+    }
+    prefixns[len] = NULL;
+    Tcl_SetObjResult (interp, objv[1]);
     return TCL_OK;
 }
 
@@ -3279,11 +4568,11 @@ static int renameNodes (
     domDocument *doc,
     Tcl_Interp  *interp,
     int          objc,
-    Tcl_Obj     *CONST objv[] 
+    Tcl_Obj     *const objv[] 
     )
 {
-    int      len, i, hnew;
-    char    *errMsg;
+    domLength len, i;
+    int hnew;
     Tcl_HashEntry *h;
     Tcl_Obj *objPtr;
     domNode     *node;
@@ -3298,11 +4587,8 @@ static int renameNodes (
                             Tcl_GetString(objv[3]), &hnew);
     for (i = 0; i < len; i++) {
         Tcl_ListObjIndex (interp, objv[2], i, &objPtr);
-        node = tcldom_getNodeFromName (interp, Tcl_GetString (objPtr),
-                                       &errMsg);
+        node = tcldom_getNodeFromObj (interp, objPtr);
         if (node == NULL) {
-            SetResult (errMsg);
-            if (errMsg) FREE (errMsg);
             return TCL_ERROR;
         }
         node->nodeName = (char *)&(h->key);
@@ -3318,7 +4604,7 @@ static int deleteXPathCache (
     domDocument *doc,
     Tcl_Interp  *interp,
     int          objc,
-    Tcl_Obj     *CONST objv[] 
+    Tcl_Obj     *const objv[] 
     )
 {
     Tcl_HashEntry *h;
@@ -3360,32 +4646,35 @@ static int applyXSLT (
     Tcl_Interp  *interp,
     void        *clientData,
     int          objc,
-    Tcl_Obj     *CONST objv[]
+    Tcl_Obj     *const objv[]
     )
 {
     char          *usage, **parameters = NULL, *errMsg, *option;
     Tcl_Obj       *objPtr, *localListPtr = (Tcl_Obj *)NULL;
-    int            i, result, length, optionIndex;
-    int            ignoreUndeclaredParameters = 0;
-    domDocument   *xsltDoc, *xmlDoc, *resultDoc;
+    int            result, optionIndex, ignoreUndeclaredParameters = 0;
+    int            maxApplyDepth = MAX_XSLT_APPLY_DEPTH;
+    domLength      i, length;
+    domDocument   *xsltDoc, *xmlDoc, *resultDoc = NULL;
     XsltMsgCBInfo  xsltMsgInfo;
 
     static char *method_usage = 
         "wrong # args: should be \"nodeObj xslt ?-parameters parameterList? "
-        "?-ignoreUndeclaredParameters? ?-xsltmessagecmd cmd? xsltDocNode "
-        "?varname?\"";
+        "?-ignoreUndeclaredParameters? ?-maxApplyDepth int? "
+        "?-xsltmessagecmd cmd? xsltDocNode ?varname?\"";
 
     static char *cmd_usage = 
         "wrong # args: should be \"?-parameters parameterList? "
-        "?-ignoreUndeclaredParameters? ?-xsltmessagecmd cmd? <xmlDocObj> "
-        "?objVar?\"";
+        "?-ignoreUndeclaredParameters? ?-maxApplyDepth int? "
+        "?-xsltmessagecmd cmd? <xmlDocObj> ?objVar?\"";
 
-    static CONST84 char *xsltOptions[] = {
-        "-parameters", "-ignoreUndeclaredParameters", "-xsltmessagecmd", NULL
+    static const char *xsltOptions[] = {
+        "-parameters", "-ignoreUndeclaredParameters",
+        "-maxApplyDepth", "-xsltmessagecmd", NULL
     };
 
     enum xsltOption {
-        m_parmeters, m_ignoreUndeclaredParameters, m_xsltmessagecmd
+        m_parameters, m_ignoreUndeclaredParameters, m_maxApplyDepth,
+        m_xsltmessagecmd
     };
 
     xsltMsgInfo.interp = interp;
@@ -3406,7 +4695,7 @@ static int applyXSLT (
     
         switch ((enum xsltOption) optionIndex) {
 
-        case m_parmeters:
+        case m_parameters:
             if (objc < 3) {SetResult(usage); goto applyXSLTCleanUP;}
             if (Tcl_ListObjLength(interp, objv[1], &length) != TCL_OK) {
                 SetResult("ill-formed parameters list: the -parameters "
@@ -3432,6 +4721,23 @@ static int applyXSLT (
                 parameters[i] = Tcl_GetString(objPtr);
             }
             parameters[length] = NULL;
+            objc -= 2;
+            objv += 2;
+            break;
+
+        case m_maxApplyDepth:
+            if (objc < 3) {SetResult(usage); goto applyXSLTCleanUP;}
+            if (Tcl_GetIntFromObj(interp, objv[1], &maxApplyDepth)
+                != TCL_OK) {
+                SetResult("-maxApplyDepth requires a positive integer "
+                          "as argument");
+                goto applyXSLTCleanUP;
+            }
+            if (maxApplyDepth < 1) {
+                SetResult("-maxApplyDepth requires a positive integer "
+                          "as argument");
+                goto applyXSLTCleanUP;
+            }
             objc -= 2;
             objv += 2;
             break;
@@ -3473,14 +4779,18 @@ static int applyXSLT (
         xsltDoc = NULL;
     }
     result = xsltProcess(xsltDoc, node, clientData, parameters, 
-                          ignoreUndeclaredParameters,
-                          tcldom_xpathFuncCallBack,  interp,
-                          tcldom_xsltMsgCB, &xsltMsgInfo,
-                          &errMsg, &resultDoc);
+                         ignoreUndeclaredParameters,
+                         maxApplyDepth,
+                         tcldom_xpathFuncCallBack,  interp,
+                         tcldom_xsltMsgCB, &xsltMsgInfo,
+                         &errMsg, &resultDoc);
 
     if (result < 0) {
         SetResult( errMsg );
         FREE(errMsg);
+        if (objc == 2) {
+            Tcl_SetVar (interp, Tcl_GetString(objv[1]), "", 0);
+        }
         goto applyXSLTCleanUP;
     }
     if (parameters) {
@@ -3490,8 +4800,8 @@ static int applyXSLT (
     if (xsltMsgInfo.msgcmd) {
         Tcl_DecrRefCount(xsltMsgInfo.msgcmd);
     }
-    return tcldom_returnDocumentObj(interp, resultDoc, (objc == 2),
-                                     (objc == 2) ? objv[1] : NULL, 1, 0);
+    return tcldom_returnDocumentObj(interp, resultDoc,
+                                    (objc == 2) ? objv[1] : NULL, 1, 0);
             
  applyXSLTCleanUP:
     if (localListPtr) {
@@ -3512,13 +4822,13 @@ static int tcldom_XSLTObjCmd (
     ClientData  clientData,
     Tcl_Interp *interp,
     int         objc,
-    Tcl_Obj    *CONST objv[]
+    Tcl_Obj    *const objv[]
 )
 {
     int          index;
     char        *errMsg = NULL;
     
-    static CONST84 char *options[] = {
+    static const char *options[] = {
         "transform", "delete", NULL
     };
     enum option {
@@ -3571,7 +4881,6 @@ static int tcldom_XSLTObjCmd (
 static int convertToXSLTCmd (
     domDocument *doc,
     Tcl_Interp  *interp,
-    int          setVariable,
     Tcl_Obj     *var_name
     )
 {
@@ -3583,8 +4892,9 @@ static int convertToXSLTCmd (
                                                       tcldom_xpathFuncCallBack,
                                                       interp, 0, &errMsg);
     if (!clientData) {
+        doc->nodeFlags &= ~DONT_FREE;
         SetResult(errMsg);
-        if (setVariable) {
+        if (var_name) {
             objVar = Tcl_GetString(var_name);
             Tcl_UnsetVar(interp, objVar, 0);
             Tcl_SetVar   (interp, objVar, "", 0);
@@ -3597,7 +4907,7 @@ static int convertToXSLTCmd (
     XSLT_CMD(objCmdName, doc);
     Tcl_CreateObjCommand(interp, objCmdName, tcldom_XSLTObjCmd, clientData,
                           xsltFreeStateWrapper);
-    if (setVariable) {
+    if (var_name) {
         objVar = Tcl_GetString(var_name);
         Tcl_UnsetVar (interp, objVar, 0);
         Tcl_SetVar   (interp, objVar, objCmdName, 0);
@@ -3614,27 +4924,29 @@ int tcldom_NodeObjCmd (
     ClientData  clientData,
     Tcl_Interp *interp,
     int         objc,
-    Tcl_Obj    *CONST objv[]
+    Tcl_Obj    *const objv[]
 )
 {
-    GetTcldomTSD()
+    GetTcldomDATA;
 
     domNode     *node, *child, *refChild, *oldChild, *refNode;
     domNS       *ns;
     domAttrNode *attrs;
     domException exception;
-    char         tmp[200], objCmdName[80], prefix[MAX_PREFIX_LEN],
-                *method, *nodeName, *str, *attr_name, *attr_val, *filter,
-                *errMsg;
+    char         tmp[200], prefix[MAX_PREFIX_LEN], *method, *nodeName,
+                 *str, *attr_name, *attr_val, *filter;
     const char  *localName, *uri, *nsStr;
-    int          result, length, methodIndex, i, line, column;
-    int          nsIndex, bool, hnew;
+    int          result, methodIndex, i;
+    domLength    length;
+    XML_Size     line, column;
+    XML_Index    byteIndex;
+    int          nsIndex, boolVal, hnew, legacy, jsonType;
     Tcl_Obj     *namePtr, *resultPtr;
-    Tcl_Obj     *mobjv[MAX_REWRITE_ARGS];
+    Tcl_Obj     *mobjv[MAX_REWRITE_ARGS], *storedErrMsg;
     Tcl_CmdInfo  cmdInfo;
     Tcl_HashEntry *h;
 
-    static CONST84 char *nodeMethods[] = {
+    static const char *nodeMethods[] = {
         "firstChild",      "nextSibling",    "getAttribute",    "nodeName",
         "nodeValue",       "nodeType",       "attributes",      "asList",
         "find",            "setAttribute",   "removeAttribute", "parentNode",
@@ -3651,6 +4963,8 @@ int tcldom_NodeObjCmd (
         "getElementsByTagName",              "getElementsByTagNameNS",
         "disableOutputEscaping",             "precedes",         "asText",
         "insertBeforeFromScript",            "normalize",        "baseURI",
+        "asJSON",          "asTclValue",     "asTypedList",      "jsonType",
+        "attributeNames",  "asCanonicalXML", "getByteIndex",
 #ifdef TCL_THREADS
         "readlock",        "writelock",
 #endif
@@ -3672,39 +4986,39 @@ int tcldom_NodeObjCmd (
         m_xslt,            m_toXPath,        m_delete,          m_getElementById,
         m_getElementsByTagName,              m_getElementsByTagNameNS,
         m_disableOutputEscaping,             m_precedes,        m_asText,
-        m_insertBeforeFromScript,            m_normalize,       m_baseURI
+        m_insertBeforeFromScript,            m_normalize,       m_baseURI,
+        m_asJSON,          m_asTclValue,     m_asTypedList,     m_jsonType,
+        m_attributeNames,  m_asCanonicalXML, m_getByteIndex
 #ifdef TCL_THREADS
-        ,m_readlock,        m_writelock
+        ,m_readlock,       m_writelock
 #endif
     };
 
-
     node = (domNode*) clientData;
-    if (TSD(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {
-        TSD(dontCreateObjCommands) = 0;
+    if (TcldomDATA(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {
+        TcldomDATA(dontCreateObjCommands) = 0;
     }
     if (node == NULL) {
         if (objc < 3) {
-            SetResult(node_usage);
+            Tcl_WrongNumArgs (interp, 1, objv,
+                              "nodetoken subcommand ?arg ...?");
             return TCL_ERROR;
         }
-        if (TSD(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {
-            TSD(dontCreateObjCommands) = 1;
+        if (TcldomDATA(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {
+            TcldomDATA(dontCreateObjCommands) = 1;
         }
-        nodeName = Tcl_GetString(objv[1]);
-        node = tcldom_getNodeFromName(interp, nodeName, &errMsg);
+        node = tcldom_getNodeFromObj(interp, objv[1]);
         if (node == NULL) {
-            SetResult(errMsg);
             return TCL_ERROR;
         }
         objc--;
         objv++;
     }
     if (objc < 2) {
-        SetResult(node_usage);
+        Tcl_WrongNumArgs (interp, 1, objv, "subcommand ?arg ...?");
         return TCL_ERROR;
     }
-    if (Tcl_GetIndexFromObj(NULL, objv[1], nodeMethods, "method", 0,
+    if (Tcl_GetIndexFromObj(interp, objv[1], nodeMethods, "method", 0,
                             &methodIndex) != TCL_OK) {
 
         method = Tcl_GetString(objv[1]);
@@ -3714,6 +5028,8 @@ int tcldom_NodeObjCmd (
             |   try to find method implemented as normal Tcl proc
             \-------------------------------------------------------*/
             result = 0;
+            storedErrMsg = Tcl_GetObjResult (interp);
+            Tcl_IncrRefCount (storedErrMsg);
             if (node->nodeType == ELEMENT_NODE) {
                 /*----------------------------------------------------
                 |   try to find Tcl level node specific method proc
@@ -3738,9 +5054,11 @@ int tcldom_NodeObjCmd (
                 result = Tcl_GetCommandInfo(interp, tmp, &cmdInfo);
             }
             if (!result) {
-                SetResult(node_usage);
+                SetResult(Tcl_GetString (storedErrMsg));
+                Tcl_DecrRefCount (storedErrMsg);
                 return TCL_ERROR;
             }
+            Tcl_DecrRefCount (storedErrMsg);
             if (!cmdInfo.isNativeObjectProc) {
                 SetResult("can't access Tcl level method!");
                 return TCL_ERROR;
@@ -3801,8 +5119,17 @@ int tcldom_NodeObjCmd (
     switch ((enum nodeMethod)methodIndex) {
 
         case m_toXPath:
-            CheckArgs(2,2,2,"");
-            str = xpathNodeToXPath(node);
+            CheckArgs(2,3,2,"?-legacy?");
+            legacy = 0;
+            if (objc == 3) {
+                if (!strcmp(Tcl_GetString(objv[2]), "-legacy")) {
+                    legacy = 1;
+                } else {
+                    SetResult("unknown option! Options: ?-legacy?");
+                    return TCL_ERROR;
+                }
+            }
+            str = xpathNodeToXPath(node, legacy);
             SetResult (str);
             FREE (str);
             return TCL_OK;
@@ -3821,9 +5148,9 @@ int tcldom_NodeObjCmd (
             CheckArgs(4,5,2,"attrName attrVal ?nodeObjVar?");
             attr_name = Tcl_GetStringFromObj(objv[2], NULL);
             attr_val  = Tcl_GetStringFromObj(objv[3], &length);
-            return tcldom_returnNodeObj
+            return tcldom_setInterpAndReturnVar
                 (interp, tcldom_find(node, attr_name, attr_val, length),
-                 (objc == 5), (objc == 5) ? objv[4] : NULL);
+                 (objc == 5) ? objv[4] : NULL);
 
         case m_child:
             CheckArgs(3,6,2,"instance|all ?type? ?attr value?");
@@ -3850,7 +5177,7 @@ int tcldom_NodeObjCmd (
             while (node->parentNode) {
                 node = node->parentNode;
             }
-            return tcldom_returnNodeObj(interp, node, (objc == 3),
+            return tcldom_setInterpAndReturnVar(interp, node,
                                         (objc == 3) ? objv[2] : NULL);
 
         case m_text:
@@ -3878,18 +5205,16 @@ int tcldom_NodeObjCmd (
                 SetResult("");
                 return TCL_OK;
             }
+            filter = NULL;
             if (objc == 3) {
                 filter = Tcl_GetString(objv[2]);
-            } else {
-                filter = "*";
             }
             Tcl_ResetResult(interp);
             resultPtr = Tcl_GetObjResult(interp);
 
             attrs = node->firstAttr;
             while (attrs != NULL) {
-                if (Tcl_StringMatch((char*)attrs->nodeName, filter)) {
-
+                if (!filter || Tcl_StringMatch((char*)attrs->nodeName, filter)) {
                     if (attrs->namespace == 0) {
                         namePtr = Tcl_NewStringObj((char*)attrs->nodeName, -1);
                     } else {
@@ -3915,6 +5240,33 @@ int tcldom_NodeObjCmd (
             }
             break;
 
+        case m_attributeNames:
+            CheckArgs(2,3,2,"?nameFilter?");
+            if (node->nodeType != ELEMENT_NODE) {
+                SetResult("");
+                return TCL_OK;
+            }
+            filter = NULL;
+            if (objc == 3) {
+                filter = Tcl_GetString(objv[2]);
+            }
+            resultPtr = Tcl_GetObjResult(interp);
+
+            attrs = node->firstAttr;
+            while (attrs != NULL) {
+                if (!filter || Tcl_StringMatch((char*)attrs->nodeName, filter)) {
+                    namePtr = Tcl_NewStringObj((char*)attrs->nodeName, -1);
+                    result = Tcl_ListObjAppendElement(interp, resultPtr, 
+                                                      namePtr);
+                    if (result != TCL_OK) {
+                        Tcl_DecrRefCount(namePtr);
+                        return result;
+                    }
+                }
+                attrs = attrs->nextSibling;
+            }
+            break;
+
         case m_asList:
             CheckArgs(2,2,2,"");
             Tcl_SetObjResult(interp, tcldom_treeAsTclList(interp, node));
@@ -3927,11 +5279,36 @@ int tcldom_NodeObjCmd (
             }
             break;
 
+        case m_asCanonicalXML:
+            Tcl_ResetResult(interp);
+            if (serializeAsCanonicalXML(node, interp, objc, objv) != TCL_OK) {
+                return TCL_ERROR;
+            }
+            break;
         case m_asHTML:
             Tcl_ResetResult(interp);
             if (serializeAsHTML(node, interp, objc, objv) != TCL_OK) {
                 return TCL_ERROR;
             }
+            break;
+
+        case m_asJSON:
+            if (serializeAsJSON(node, interp, objc, objv) != TCL_OK) {
+                return TCL_ERROR;
+            }
+            break;
+
+        case m_asTclValue:
+            CheckArgs(2,3,2,"?typeVar?");
+            if (tcldom_treeAsTclValue (interp, node, (objc == 3) ? objv[2] : NULL)
+                != TCL_OK) {
+                return TCL_ERROR;
+            }
+            break;
+
+        case m_asTypedList:
+            CheckArgs(2,2,2,"");
+            tcldom_treeAsTypedList (interp, node);
             break;
 
         case m_getAttribute:
@@ -3961,7 +5338,7 @@ int tcldom_NodeObjCmd (
             break;
 
         case m_getAttributeNS:
-            CheckArgs(4,4,2,"uri localName");
+            CheckArgs(4,5,2,"uri localName ?defaultValue?");
             if (node->nodeType != ELEMENT_NODE) {
                 SetResult("NOT_AN_ELEMENT : there are no attributes");
                 return TCL_ERROR;
@@ -3973,8 +5350,13 @@ int tcldom_NodeObjCmd (
                 SetResult(attrs->nodeValue);
                 return TCL_OK;
             } 
-            sprintf(tmp,"attribute with localName %80.80s not found!",localName);
-            SetResult(tmp);
+            if (objc == 5) {
+                SetResult(Tcl_GetString(objv[4]));
+                return TCL_OK;
+            }
+            Tcl_ResetResult (interp);
+            Tcl_AppendResult (interp, "Attribute \"", localName, "\" in "
+                              "namespace \"", uri, "\" not found!", NULL);
             return TCL_ERROR;
 
         case m_setAttribute:
@@ -3993,7 +5375,7 @@ int tcldom_NodeObjCmd (
                 CheckText (interp, attr_val, "attribute");
                 domSetAttribute(node, attr_name, attr_val);
             }
-            return tcldom_returnNodeObj(interp, node, 0, NULL);
+            return tcldom_setInterpAndReturnVar(interp, node, NULL);
 
         case m_setAttributeNS:
             if (node->nodeType != ELEMENT_NODE) {
@@ -4023,7 +5405,7 @@ int tcldom_NodeObjCmd (
                     return TCL_ERROR;
                 }
             }
-            return tcldom_returnNodeObj(interp, node, 0, NULL);
+            return tcldom_setInterpAndReturnVar(interp, node, NULL);
 
         case m_hasAttribute:
             CheckArgs(3,3,2,"attrName");
@@ -4081,7 +5463,7 @@ int tcldom_NodeObjCmd (
                 AppendResult("'");
                 return TCL_ERROR;
             }
-            return tcldom_returnNodeObj(interp, node, 0, NULL);
+            return tcldom_setInterpAndReturnVar(interp, node, NULL);
 
         case m_removeAttributeNS:
             CheckArgs(4,4,2,"uri attrName");
@@ -4098,39 +5480,35 @@ int tcldom_NodeObjCmd (
                 AppendResult("'");
                 return TCL_ERROR;
             }
-            return tcldom_returnNodeObj(interp, node, 0, NULL);
+            return tcldom_setInterpAndReturnVar(interp, node, NULL);
 
         case m_nextSibling:
             CheckArgs(2,3,2,"?nodeObjVar?");
-            return tcldom_returnNodeObj(interp, node->nextSibling,
-                                        (objc == 3), 
+            return tcldom_setInterpAndReturnVar(interp, node->nextSibling,
                                         (objc == 3) ? objv[2] : NULL);
         case m_previousSibling:
             CheckArgs(2,3,2,"?nodeObjVar?");
-            return tcldom_returnNodeObj(interp, node->previousSibling,
-                                        (objc == 3),
+            return tcldom_setInterpAndReturnVar(interp, node->previousSibling,
                                         (objc == 3) ? objv[2] : NULL);
         case m_firstChild:
             CheckArgs(2,3,2,"?nodeObjVar?");
             if (node->nodeType == ELEMENT_NODE) {
-                return tcldom_returnNodeObj(interp, node->firstChild,
-                                            (objc == 3),
+                return tcldom_setInterpAndReturnVar(interp, node->firstChild,
                                             (objc == 3) ? objv[2] : NULL);
             }
-            return tcldom_returnNodeObj(interp, NULL, (objc == 3),
-                                        (objc == 3) ? objv[2] : NULL);
+            return tcldom_setInterpAndReturnVar(interp, NULL,
+                                                (objc == 3) ? objv[2] : NULL);
         case m_lastChild:
             CheckArgs(2,3,2,"?nodeObjVar?");
             if (node->nodeType == ELEMENT_NODE) {
-                return tcldom_returnNodeObj(interp, node->lastChild,
-                                            (objc == 3),
+                return tcldom_setInterpAndReturnVar(interp, node->lastChild,
                                             (objc == 3) ? objv[2] : NULL);
             }
-            return tcldom_returnNodeObj(interp, NULL, (objc == 3),
+            return tcldom_setInterpAndReturnVar(interp, NULL,
                                         (objc == 3) ? objv[2] : NULL);
         case m_parentNode:
             CheckArgs(2,3,2,"?nodeObjVar?");
-            return tcldom_returnNodeObj(interp, node->parentNode, (objc == 3),
+            return tcldom_setInterpAndReturnVar(interp, node->parentNode,
                                         (objc == 3) ? objv[2] : NULL);
         case m_appendFromList:
             CheckArgs(3,3,2,"list");
@@ -4138,28 +5516,41 @@ int tcldom_NodeObjCmd (
 
         case m_appendFromScript:
             CheckArgs(3,3,2,"script");
-            if (nodecmd_appendFromScript(interp, node, objv[2]) != TCL_OK) {
+            result = nodecmd_appendFromScript(interp, node, objv[2]);
+            if (result == TCL_BREAK) {
+                SetResult("");
+                return TCL_OK;
+            }
+            if (result != TCL_OK) {            
                 return TCL_ERROR;
             }
-            return tcldom_returnNodeObj(interp, node, 0, NULL);
+            return tcldom_setInterpAndReturnVar(interp, node, NULL);
 
         case m_insertBeforeFromScript:
             CheckArgs(4,4,2, "script refChild");
-            nodeName = Tcl_GetString (objv[3]);
-            if (nodeName[0] == '\0') {
-                refChild = NULL;
+            if (objv[3]->typePtr == &tdomNodeType) {
+                refChild = objv[3]->internalRep.otherValuePtr;
             } else {
-                refChild = tcldom_getNodeFromName (interp, nodeName, &errMsg);
-                if (refChild == NULL) {
-                    SetResult ( errMsg );
-                    return TCL_ERROR;
+                nodeName = Tcl_GetString (objv[3]);
+                if (nodeName[0] == '\0') {
+                    refChild = NULL;
+                } else {
+                    refChild = tcldom_getNodeFromObj (interp, objv[3]);
+                    if (refChild == NULL) {
+                        return TCL_ERROR;
+                    }
                 }
             }
-            if (nodecmd_insertBeforeFromScript(interp, node, objv[2], refChild)
-                != TCL_OK) {
+            result = nodecmd_insertBeforeFromScript(interp, node, objv[2],
+                                                    refChild);
+            if (result == TCL_BREAK) {
+                SetResult("");
+                return TCL_OK;
+            }
+            if (result != TCL_OK) {
                 return TCL_ERROR;
             }
-            return tcldom_returnNodeObj (interp, node, 0, NULL);
+            return tcldom_setInterpAndReturnVar (interp, node, NULL);
             
         case m_appendXML:
             CheckArgs(3,3,2,"xmlString");
@@ -4167,10 +5558,8 @@ int tcldom_NodeObjCmd (
 
         case m_appendChild:
             CheckArgs(3,3,2,"nodeToAppend");
-            nodeName = Tcl_GetString(objv[2]);
-            child = tcldom_getNodeFromName(interp, nodeName, &errMsg);
+            child = tcldom_getNodeFromObj(interp, objv[2]);
             if (child == NULL) {
-                SetResult(errMsg);
                 return TCL_ERROR;
             }
             exception = domAppendChild (node, child);
@@ -4178,26 +5567,27 @@ int tcldom_NodeObjCmd (
                 SetResult(domException2String(exception));
                 return TCL_ERROR;
             }
-            return tcldom_returnNodeObj(interp, child, 0, NULL);
+            return tcldom_setInterpAndReturnVar(interp, child, NULL);
 
         case m_cloneNode:
             CheckArgs(2,3,2,"?-deep?");
             if (objc == 3) {
                 if (!strcmp(Tcl_GetString(objv[2]), "-deep")) {
-                    return tcldom_returnNodeObj(interp, domCloneNode(node, 1),
-                                                0, NULL);
+                    return tcldom_setInterpAndReturnVar(
+                        interp, domCloneNode(node, 1), NULL
+                        );
                 }
                 SetResult("unknown option! Options: ?-deep? ");
                 return TCL_ERROR;
             }
-            return tcldom_returnNodeObj(interp, domCloneNode(node, 0), 0, NULL);
+            return tcldom_setInterpAndReturnVar(
+                interp, domCloneNode(node, 0), NULL
+                );
 
         case m_removeChild:
             CheckArgs(3,3,2,"childToRemove");
-            nodeName = Tcl_GetString(objv[2]);
-            child = tcldom_getNodeFromName(interp, nodeName, &errMsg);
+            child = tcldom_getNodeFromObj(interp, objv[2]);
             if (child == NULL) {
-                SetResult(errMsg);
                 return TCL_ERROR;
             }
             exception = domRemoveChild (node, child);
@@ -4205,25 +5595,26 @@ int tcldom_NodeObjCmd (
                 SetResult (domException2String (exception));
                 return TCL_ERROR;
             }
-            return tcldom_returnNodeObj(interp, child, 0, NULL);
+            return tcldom_setInterpAndReturnVar(interp, child, NULL);
 
         case m_insertBefore:
             CheckArgs(4,4,2,"childToInsert refChild");
-            nodeName = Tcl_GetString(objv[2]);
-            child = tcldom_getNodeFromName(interp, nodeName, &errMsg);
+            child = tcldom_getNodeFromObj(interp, objv[2]);
             if (child == NULL) {
-                SetResult(errMsg);
                 return TCL_ERROR;
             }
 
-            nodeName = Tcl_GetString (objv[3]);
-            if (nodeName[0] == '\0') {
-                refChild = NULL;
+            if (objv[3]->typePtr == &tdomNodeType) {
+                refChild = objv[3]->internalRep.otherValuePtr;
             } else {
-                refChild = tcldom_getNodeFromName (interp, nodeName, &errMsg);
-                if (refChild == NULL) {
-                    SetResult ( errMsg );
-                    return TCL_ERROR;
+                nodeName = Tcl_GetString (objv[3]);
+                if (nodeName[0] == '\0') {
+                    refChild = NULL;
+                } else {
+                    refChild = tcldom_getNodeFromObj (interp, objv[3]);
+                    if (refChild == NULL) {
+                        return TCL_ERROR;
+                    }
                 }
             }
             exception = domInsertBefore(node, child, refChild);
@@ -4231,21 +5622,16 @@ int tcldom_NodeObjCmd (
                 SetResult(domException2String(exception));
                 return TCL_ERROR;
             }
-            return tcldom_returnNodeObj(interp, child, 0, NULL);
+            return tcldom_setInterpAndReturnVar(interp, child, NULL);
 
         case m_replaceChild:
             CheckArgs(4,4,2,"new old");
-            nodeName = Tcl_GetString(objv[2]);
-            child = tcldom_getNodeFromName(interp, nodeName, &errMsg);
+            child = tcldom_getNodeFromObj(interp, objv[2]);
             if (child == NULL) {
-                SetResult(errMsg);
                 return TCL_ERROR;
             }
-
-            nodeName = Tcl_GetString(objv[3]);
-            oldChild = tcldom_getNodeFromName(interp, nodeName, &errMsg);
+            oldChild = tcldom_getNodeFromObj(interp, objv[3]);
             if (oldChild == NULL) {
-                SetResult(errMsg);
                 return TCL_ERROR;
             }
             exception = domReplaceChild(node, child, oldChild);
@@ -4253,7 +5639,7 @@ int tcldom_NodeObjCmd (
                 SetResult(domException2String(exception));
                 return TCL_ERROR;
             }
-            return tcldom_returnNodeObj(interp, oldChild, 0, NULL);
+            return tcldom_setInterpAndReturnVar(interp, oldChild, NULL);
 
         case m_hasChildNodes:
             CheckArgs(2,2,2,"");
@@ -4270,8 +5656,7 @@ int tcldom_NodeObjCmd (
             if (node->nodeType == ELEMENT_NODE) {
                 child = node->firstChild;
                 while (child != NULL) {
-                    tcldom_createNodeObj(interp, child, objCmdName);
-                    namePtr = Tcl_NewStringObj(objCmdName, -1);
+                    namePtr = tcldom_returnNodeObj(interp, child);
                     result  = Tcl_ListObjAppendElement(interp, resultPtr,
                                                        namePtr);
                     if (result != TCL_OK) {
@@ -4324,7 +5709,7 @@ int tcldom_NodeObjCmd (
             }
             if (nsIndex == -1) {
                 /* There isn't such a namespace declared in this document.
-                   Since getElementsByTagNameNS doesn't raise an execption
+                   Since getElementsByTagNameNS doesn't raise an exception
                    short cut: return empty result */
                 Tcl_ResetResult(interp);
                 return TCL_OK;
@@ -4339,7 +5724,7 @@ int tcldom_NodeObjCmd (
                 h = Tcl_FindHashEntry(node->ownerDocument->ids, str);
                 if (h) {
                     domNode *node = Tcl_GetHashValue(h);
-                    return tcldom_returnNodeObj(interp, node, 0, NULL);
+                    return tcldom_setInterpAndReturnVar(interp, node, NULL);
                 }
             }
             SetResult("");
@@ -4461,7 +5846,6 @@ int tcldom_NodeObjCmd (
         case m_ownerDocument:
             CheckArgs(2,3,2,"?docObjVar?");
             return tcldom_returnDocumentObj(interp, node->ownerDocument,
-                                            (objc == 3),
                                             (objc == 3) ? objv[2] : NULL, 0, 
                                             1);
         case m_target:
@@ -4509,25 +5893,34 @@ int tcldom_NodeObjCmd (
 
         case m_getLine:
             CheckArgs(2,2,2,"");
-            if (domGetLineColumn(node, &line, &column) < 0) {
+            if (domGetLineColumn(node, &line, &column, &byteIndex) < 0) {
                 SetResult("no line/column information available!");
                 return TCL_ERROR;
             }
-            SetIntResult(line);
+            SetLongResult((domLength)line);
             break;
 
         case m_getColumn:
             CheckArgs(2,2,2,"");
-            if (domGetLineColumn (node, &line, &column) < 0) {
+            if (domGetLineColumn (node, &line, &column, &byteIndex) < 0) {
                 SetResult("no line/column information available!");
                 return TCL_ERROR;
             }
-            SetIntResult(column);
+            SetLongResult((domLength)column);
+            break;
+
+        case m_getByteIndex:
+            CheckArgs(2,2,2,"");
+            if (domGetLineColumn (node, &line, &column, &byteIndex) < 0) {
+                SetResult("no position information available!");
+                return TCL_ERROR;
+            }
+            SetLongResult((domLength)byteIndex);
             break;
 
         case m_getBaseURI:
             CheckArgs(2,2,2,"");
-            /* fall thru */
+            /* fall through */
 
         case m_baseURI:    
             CheckArgs(2,3,2,"?URI?");
@@ -4559,10 +5952,10 @@ int tcldom_NodeObjCmd (
             SetIntResult(
                 (((node->nodeFlags & DISABLE_OUTPUT_ESCAPING) == 0) ? 0 : 1));
             if (objc == 3) {
-                if (Tcl_GetBooleanFromObj(interp, objv[2], &bool) != TCL_OK) {
+                if (Tcl_GetBooleanFromObj(interp, objv[2], &boolVal) != TCL_OK) {
                     return TCL_ERROR;
                 }
-                if (bool) {
+                if (boolVal) {
                     node->nodeFlags |= DISABLE_OUTPUT_ESCAPING;
                 } else {
                     node->nodeFlags &= (~DISABLE_OUTPUT_ESCAPING);
@@ -4572,10 +5965,8 @@ int tcldom_NodeObjCmd (
 
         case m_precedes:
             CheckArgs(3,3,2, "node");
-            nodeName = Tcl_GetString(objv[2]);
-            refNode = tcldom_getNodeFromName(interp, nodeName, &errMsg);
+            refNode = tcldom_getNodeFromObj(interp, objv[2]);
             if (refNode == NULL) {
-                SetResult(errMsg);
                 return TCL_ERROR;
             }
             if (node->ownerDocument != refNode->ownerDocument) {
@@ -4606,18 +5997,57 @@ int tcldom_NodeObjCmd (
 
         case m_normalize:
             CheckArgs (2,3,2, "?-forXPath?");
-            bool = 0;
+            boolVal = 0;
             if (objc == 3) {
                 if (strcmp (Tcl_GetString(objv[2]), "-forXPath") == 0) {
-                    bool = 1;
+                    boolVal = 1;
                 } else {
                     SetResult("unknown option! Options: ?-forXPath?");
                     return TCL_ERROR;
                 }
             }
-            domNormalize (node, bool, tcldom_deleteNode, interp);
+            domNormalize (node, boolVal, tcldom_deleteNode, interp);
             return TCL_OK;
 
+        case m_jsonType:
+            CheckArgs (2,3,2, "?jsonType?");
+            if (node->nodeType != ELEMENT_NODE
+                && node->nodeType != TEXT_NODE) {
+                SetResult("Only element and text nodes may have a JSON type.");
+                return TCL_ERROR;
+            }
+            if (objc == 3) {
+                if (Tcl_GetIndexFromObj (interp, objv[2], jsonTypes,
+                                         "jsonType", 0, &jsonType)
+                    != TCL_OK) {
+                    return TCL_ERROR;
+                }
+                if (node->nodeType == ELEMENT_NODE) {
+                    if (jsonType > 2) {
+                        SetResult("For an element node the jsonType argument "
+                                  "must be one out of this list: ARRAY OBJECT NONE.");
+                        return TCL_ERROR;
+                    }
+                } else {
+                    /* Text nodes */
+                    if (jsonType < 3 && jsonType > 0) {
+                        SetResult("For a text node the jsonType argument must be "
+                                  "one out of this list: TRUE FALSE NULL NUMBER "
+                                  "STRING NONE");
+                        return TCL_ERROR;
+                    }
+                }
+                node->info = jsonType;
+                SetIntResult(jsonType);
+                return TCL_OK;
+            }
+            if (node->info > 8) {
+                SetResult(jsonTypes[0]);
+            } else {
+                SetResult(jsonTypes[node->info]);
+            }
+            return TCL_OK;
+            
         TDomThreaded(
         case m_writelock:
             CheckArgs(3,3,2,"script");
@@ -4629,8 +6059,8 @@ int tcldom_NodeObjCmd (
                                      node->ownerDocument, LOCK_READ);
         )
     }
-    return TCL_OK;
-}
+    return TCL_OK;}
+
 
 
 /*----------------------------------------------------------------------------
@@ -4641,23 +6071,23 @@ int tcldom_DocObjCmd (
     ClientData  clientData,
     Tcl_Interp *interp,
     int         objc,
-    Tcl_Obj    *CONST objv[]
+    Tcl_Obj    *const objv[]
 )
 {
-    GetTcldomTSD()
+    GetTcldomDATA;
 
     domDeleteInfo       * dinfo;
     domDocument         * doc;
     char                * method, *tag, *data, *target, *uri, tmp[100];
     char                * str, *docName, *errMsg;
-    int                   methodIndex, result, data_length, target_length, i;
-    int                   nsIndex, forXPath, bool, setDocumentElement = 0;
-    int                   restoreDomCreateCmdMode = 0;
+    int                   methodIndex, result, i, nsIndex, forXPath, boolVal;
+    int                   setDocumentElement = 0, restoreDomCreateCmdMode = 0;
+    domLength             data_length, target_length;
     domNode             * n;
     Tcl_CmdInfo           cmdInfo;
-    Tcl_Obj             * mobjv[MAX_REWRITE_ARGS];
+    Tcl_Obj             * mobjv[MAX_REWRITE_ARGS], *storedErrMsg;
 
-    static CONST84 char *docMethods[] = {
+    static const char *docMethods[] = {
         "documentElement", "getElementsByTagName",       "delete",
         "createElement",   "createCDATASection",         "createTextNode",
         "createComment",   "createProcessingInstruction",
@@ -4669,14 +6099,15 @@ int tcldom_DocObjCmd (
         "standalone",      "mediaType",                  "nodeType",
         "cdataSectionElements",
         "selectNodesNamespaces",
-        "renameNode",      "deleteXPathCache", 
+        "renameNode",      "deleteXPathCache",           "asCanonicalXML",
         /* The following methods will be dispatched to tcldom_NodeObjCmd */
         "getElementById",  "firstChild",                 "lastChild",
         "appendChild",     "removeChild",                "hasChildNodes",
         "childNodes",      "ownerDocument",              "insertBefore",
         "replaceChild",    "appendFromList",             "appendXML",
         "selectNodes",     "baseURI",                    "appendFromScript",
-        "insertBeforeFromScript",
+        "insertBeforeFromScript",                        "asJSON",
+        "jsonType",        "asTclValue",                 "asTypedList",
 #ifdef TCL_THREADS
         "readlock",        "writelock",                  "renumber",
 #endif
@@ -4694,30 +6125,32 @@ int tcldom_DocObjCmd (
         m_standalone,       m_mediaType,                  m_nodeType,
         m_cdataSectionElements,
         m_selectNodesNamespaces,
-        m_renameNode,       m_deleteXPathCache,
+        m_renameNode,       m_deleteXPathCache,           m_asCanonicalXML,
         /* The following methods will be dispatched to tcldom_NodeObjCmd */
         m_getElementById,   m_firstChild,                 m_lastChild,
         m_appendChild,      m_removeChild,                m_hasChildNodes,
         m_childNodes,       m_ownerDocument,              m_insertBefore,
         m_replaceChild,     m_appendFromList,             m_appendXML,
         m_selectNodes,      m_baseURI,                    m_appendFromScript,
-        m_insertBeforeFromScript
+        m_insertBeforeFromScript,                         m_asJSON,
+        m_jsonType,         m_asTclValue,                 m_asTypedList
 #ifdef TCL_THREADS
        ,m_readlock,         m_writelock,                  m_renumber
 #endif
     };
 
     dinfo = (domDeleteInfo*)clientData;
-    if (TSD(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {
-        TSD(dontCreateObjCommands) = 0;
+    if (TcldomDATA(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {
+        TcldomDATA(dontCreateObjCommands) = 0;
     }
     if (dinfo == NULL) {
         if (objc < 3) {
-            SetResult(doc_usage);
+            Tcl_WrongNumArgs (interp, 1, objv,
+                              "doctoken subcommand ?arg ...?");
             return TCL_ERROR;
         }
-        if (TSD(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {    
-            TSD(dontCreateObjCommands) = 1;
+        if (TcldomDATA(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {
+            TcldomDATA(dontCreateObjCommands) = 1;
         }
         docName = Tcl_GetString(objv[1]);
         doc = tcldom_getDocumentFromName(interp, docName, &errMsg);
@@ -4732,11 +6165,11 @@ int tcldom_DocObjCmd (
     }
 
     if (objc < 2) {
-        SetResult(doc_usage);
+        Tcl_WrongNumArgs (interp, 1, objv, "subcommand ?arg ...?");
         return TCL_ERROR;
     }
     method = Tcl_GetString(objv[1]);
-    if (Tcl_GetIndexFromObj(NULL, objv[1], docMethods, "method", 0,
+    if (Tcl_GetIndexFromObj(interp, objv[1], docMethods, "method", 0,
                             &methodIndex) != TCL_OK)
     {
         /*--------------------------------------------------------
@@ -4744,11 +6177,15 @@ int tcldom_DocObjCmd (
         \-------------------------------------------------------*/
         sprintf(tmp, "::dom::domDoc::%s", method);
         DBG(fprintf(stderr, "testing %s\n", tmp));
+        storedErrMsg = Tcl_GetObjResult (interp);
+        Tcl_IncrRefCount (storedErrMsg);
         result = Tcl_GetCommandInfo(interp, tmp, &cmdInfo);
         if (!result) {
-            SetResult(doc_usage);
+            SetResult(Tcl_GetString (storedErrMsg));
+            Tcl_DecrRefCount (storedErrMsg);
             return TCL_ERROR;
         }
+        Tcl_DecrRefCount (storedErrMsg);
         if (!cmdInfo.isNativeObjectProc) {
             SetResult( "can't access Tcl level method!");
             return TCL_ERROR;
@@ -4765,7 +6202,7 @@ int tcldom_DocObjCmd (
         return cmdInfo.objProc(cmdInfo.objClientData, interp, objc, mobjv);
     }
 
-    CheckArgs (2,10,1,dom_usage);
+    CheckArgs (2,20,1,"Too many arguments.");
     Tcl_ResetResult (interp);
 
     /*----------------------------------------------------------------------
@@ -4777,8 +6214,7 @@ int tcldom_DocObjCmd (
 
         case m_documentElement:
             CheckArgs(2,3,2,"");
-            return tcldom_returnNodeObj(interp, doc->documentElement,
-                                        (objc == 3), 
+            return tcldom_setInterpAndReturnVar(interp, doc->documentElement,
                                         (objc == 3) ? objv[2] : NULL);
         case m_getElementsByTagName:
             CheckArgs(3,3,2,"elementName");
@@ -4810,7 +6246,7 @@ int tcldom_DocObjCmd (
             }
             if (nsIndex == -1) {
                 /* There isn't such a namespace declared in this document.
-                   Since getElementsByTagNameNS doesn't raise an execption
+                   Since getElementsByTagNameNS doesn't raise an exception
                    short cut: return empty result */
                 return TCL_OK;
             }
@@ -4821,26 +6257,30 @@ int tcldom_DocObjCmd (
             CheckArgs(3,4,2,"elementName ?newObjVar?");
             tag = Tcl_GetString(objv[2]);
             CheckName (interp, tag, "tag", 0);
-            n = domNewElementNode(doc, tag, ELEMENT_NODE);
-            return tcldom_returnNodeObj(interp, n, (objc == 4),
-                                        (objc == 4) ? objv[3] : NULL);
+            n = domNewElementNode(doc, tag);
+            return tcldom_setInterpAndReturnVar(interp, n, 
+                                                (objc == 4) ? objv[3] : NULL);
 
         case m_createElementNS:
             CheckArgs(4,5,2,"elementName uri ?newObjVar?");
             uri = Tcl_GetString(objv[2]);
             tag = Tcl_GetString(objv[3]);
             CheckName (interp, tag, "full qualified tag", 1);
-            n = domNewElementNodeNS(doc, tag, uri, ELEMENT_NODE);
-            return tcldom_returnNodeObj(interp, n, (objc == 5),
-                                        (objc == 5) ? objv[4] : NULL);
+            n = domNewElementNodeNS(doc, tag, uri);
+            if (n == NULL) {
+                SetResult("Missing URI in Namespace declaration");
+                return TCL_ERROR;
+            }
+            return tcldom_setInterpAndReturnVar(interp, n, 
+                                                (objc == 5) ? objv[4] : NULL);
 
         case m_createTextNode:
             CheckArgs(3,4,2,"data ?newObjVar?");
             data = Tcl_GetStringFromObj(objv[2], &data_length);
             CheckText (interp, data, "text");
             n = (domNode*)domNewTextNode(doc, data, data_length, TEXT_NODE);
-            return tcldom_returnNodeObj(interp, n, (objc == 4),
-                                        (objc == 4) ? objv[3] : NULL);
+            return tcldom_setInterpAndReturnVar(interp, n,
+                                                (objc == 4) ? objv[3] : NULL);
 
         case m_createCDATASection:
             CheckArgs(3,4,2,"data ?newObjVar?");
@@ -4848,16 +6288,16 @@ int tcldom_DocObjCmd (
             CheckCDATA (interp, data);
             n = (domNode*)domNewTextNode(doc, data, data_length, 
                                          CDATA_SECTION_NODE);
-            return tcldom_returnNodeObj(interp, n, (objc == 4),
-                                        (objc == 4) ? objv[3] : NULL);
+            return tcldom_setInterpAndReturnVar(interp, n, 
+                                                (objc == 4) ? objv[3] : NULL);
 
         case m_createComment:
             CheckArgs(3,4,2,"data ?newObjVar?");
             data = Tcl_GetStringFromObj(objv[2], &data_length);
             CheckComment(interp, data);
             n = (domNode*)domNewTextNode(doc, data, data_length, COMMENT_NODE);
-            return tcldom_returnNodeObj(interp, n, (objc == 4),
-                                        (objc == 4) ? objv[3] : NULL);
+            return tcldom_setInterpAndReturnVar(interp, n,
+                                                (objc == 4) ? objv[3] : NULL);
 
         case m_createProcessingInstruction:
             CheckArgs(4,5,2,"target data ?newObjVar?");
@@ -4868,12 +6308,12 @@ int tcldom_DocObjCmd (
             n = (domNode*)domNewProcessingInstructionNode(doc, target, 
                                                           target_length, data, 
                                                           data_length);
-            return tcldom_returnNodeObj(interp, n, (objc == 5),
-                                        (objc == 5) ? objv[4] : NULL);
+            return tcldom_setInterpAndReturnVar(interp, n,
+                                                (objc == 5) ? objv[4] : NULL);
 
         case m_delete:
             CheckArgs(2,2,2,"");
-            if (clientData != NULL) {
+            if (clientData != NULL || doc->nodeFlags & DOCUMENT_CMD) {
                 Tcl_DeleteCommand(interp, Tcl_GetString (objv[0]));
             } else {
                 tcldom_deleteDoc(interp, doc);
@@ -4896,6 +6336,13 @@ int tcldom_DocObjCmd (
             }
             return TCL_OK;
 
+        case m_asCanonicalXML:
+            if (serializeAsCanonicalXML((domNode*)doc, interp, objc, objv)
+                != TCL_OK) {
+                return TCL_ERROR;
+            }
+            return TCL_OK;
+
         case m_asHTML:
             if (serializeAsHTML((domNode*)doc, interp, objc, objv)
                 != TCL_OK) {
@@ -4913,7 +6360,7 @@ int tcldom_DocObjCmd (
 
         case m_toXSLTcmd:
             CheckArgs(2,3,2, "?objVar?");
-            return convertToXSLTCmd(doc, interp, (objc == 3),
+            return convertToXSLTCmd(doc, interp,
                                     (objc == 3) ? objv[2] : NULL);
             
         case m_publicId:
@@ -4980,10 +6427,10 @@ int tcldom_DocObjCmd (
                 SetBooleanResult(0);
             }
             if (objc == 3) {
-                if (Tcl_GetBooleanFromObj (interp, objv[2], &bool) != TCL_OK) {
+                if (Tcl_GetBooleanFromObj (interp, objv[2], &boolVal) != TCL_OK) {
                     return TCL_ERROR;
                 }
-                if (bool) {
+                if (boolVal) {
                     doc->nodeFlags |= OUTPUT_DEFAULT_INDENT;
                 } else {
                     doc->nodeFlags &= ~OUTPUT_DEFAULT_INDENT;
@@ -5097,8 +6544,11 @@ int tcldom_DocObjCmd (
             return cdataSectionElements (doc, interp, objc, objv);
 
         case m_selectNodesNamespaces:
-            return selectNodesNamespaces (doc, interp, objc, objv);
-
+            CheckArgs (2,3,2, "?prefixUriList?");
+            return tcldom_prefixNSlist (&(doc->prefixNSMappings), interp,
+                                        --objc, ++objv,
+                                        "selectNodesNamespaces");
+            
         case m_renameNode:
             return renameNodes (doc, interp, objc, objv);
             
@@ -5114,7 +6564,7 @@ int tcldom_DocObjCmd (
         case m_appendFromScript:
         case m_insertBeforeFromScript:
             setDocumentElement = 1;
-            /* Fall throuh */
+            /* fall through */
         case m_firstChild:
         case m_lastChild:
         case m_hasChildNodes:
@@ -5122,9 +6572,13 @@ int tcldom_DocObjCmd (
         case m_ownerDocument:
         case m_selectNodes:
         case m_baseURI:
+        case m_asJSON:
+        case m_asTclValue:
+        case m_asTypedList:
+        case m_jsonType:
         case m_getElementById:
             /* We dispatch the method call to tcldom_NodeObjCmd */
-            if (TSD(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {
+            if (TcldomDATA(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {
                 if (dinfo == NULL) {
                     /* tcldom_DocObjCmd was called with a doc token.
                        Since the domCreateCmdMode is 'automatic'
@@ -5132,15 +6586,15 @@ int tcldom_DocObjCmd (
                        as 'clientData', we temporarily set domCreateCmdMode
                        to 'token', to get token results from that call
                        and later to set it back. */
-                    TSD(domCreateCmdMode) = DOM_CREATECMDMODE_TOKENS;
+                    TcldomDATA(domCreateCmdMode) = DOM_CREATECMDMODE_TOKENS;
                     restoreDomCreateCmdMode = 1;
                 }
             }
             if (tcldom_NodeObjCmd (doc->rootNode, interp, objc, objv) !=
                 TCL_OK) {
                 if (restoreDomCreateCmdMode) {
-                    TSD(domCreateCmdMode) = DOM_CREATECMDMODE_AUTO;
-                    TSD(dontCreateObjCommands) = 0;
+                    TcldomDATA(domCreateCmdMode) = DOM_CREATECMDMODE_AUTO;
+                    TcldomDATA(dontCreateObjCommands) = 0;
                 }
                 return TCL_ERROR;
             }
@@ -5150,8 +6604,8 @@ int tcldom_DocObjCmd (
                 domSetDocumentElement (doc);
             }
             if (restoreDomCreateCmdMode) {
-                TSD(domCreateCmdMode) = DOM_CREATECMDMODE_AUTO;
-                TSD(dontCreateObjCommands) = 0;
+                TcldomDATA(domCreateCmdMode) = DOM_CREATECMDMODE_AUTO;
+                TcldomDATA(dontCreateObjCommands) = 0;
             }
             return TCL_OK;
             
@@ -5174,10 +6628,217 @@ int tcldom_DocObjCmd (
         )
     }
 
-    SetResult(doc_usage);
+    /* Not reached */
     return TCL_ERROR;
 }
 
+/*----------------------------------------------------------------------------
+|   tDOM_fsnewNodeCmd
+|
+\---------------------------------------------------------------------------*/
+int
+tDOM_fsnewNodeCmd (
+    ClientData      UNUSED(clientData),
+    Tcl_Interp    * interp,
+    int             objc,
+    Tcl_Obj *const  objv[]
+) {
+    domNode *parent, *newNode = NULL;
+    int index, jsonType, haveJsonType = 0, type, ret;
+    int checkName, checkCharData, flags = 0;
+    domLength len;
+    Tcl_Obj *cmdObj;
+    char *namespace = NULL, *option, *tag;
+    char *usage = "::tdom::fsnewNode ?-jsonType <jsonType>? "
+        "?-namespace <namespace>? ?-noNamespacedAttributes? "
+        "?-notempty tagName ?attributes? ?script?";
+
+    GetTcldomDATA;
+
+    static const char *options[] = {
+        "-jsonType", "-namespace", "-noNamespacedAttributes", "-notempty",
+        "--", NULL
+    };
+
+    enum option {
+        o_jsonType, o_namespace, o_noNamespacedAttributes, o_notempty,
+        o_Last
+    };
+
+    static const char *jsonTypes[] = {
+        "NONE",
+        "ARRAY",
+        "OBJECT",
+        "NULL",
+        "TRUE",
+        "FALSE",
+        "STRING",
+        "NUMBER",
+        "BOOLEAN"
+    };
+
+    Tcl_ResetResult (interp);
+
+    /*------------------------------------------------------------------------
+    |   Need parent node to append new child tag to it. The current parent
+    |   node is stored on the stack.
+    |
+    \-----------------------------------------------------------------------*/
+
+    parent = nodecmd_currentNode(interp);
+    if (parent == NULL) {
+        Tcl_AppendResult(interp, "called outside domNode context", NULL);
+        return TCL_ERROR;
+    }
+
+    if (objc < 2) {
+        Tcl_AppendResult(interp, usage, NULL);
+        return TCL_ERROR;
+    }
+    while (objc > 2) {
+        option = Tcl_GetString (objv[1]);
+        if (option[0] != '-') {
+            break;
+        }
+        if (Tcl_GetIndexFromObj (interp, objv[1], options, "option",
+                                 0, &index) != TCL_OK) {
+            return TCL_ERROR;
+        }
+        switch ((enum option) index) {
+        case o_jsonType:
+            if (Tcl_GetIndexFromObj (interp, objv[2], jsonTypes, "jsonType",
+                                     1, &jsonType) != TCL_OK) {
+                return TCL_ERROR;
+            }
+            haveJsonType = 1;
+            objc -= 2;
+            objv += 2;
+            break;
+            
+        case o_namespace:
+            namespace = Tcl_GetString (objv[2]);
+            objc -= 2;
+            objv += 2;
+            break;
+
+        case o_noNamespacedAttributes:
+            flags  |= FS_ATT_NO_NAMESPACED;
+            objc --;
+            objv ++;
+            break;
+            
+        case o_notempty:
+            flags  |= FS_NOT_EMPTY;
+            objc--;
+            objv++;
+            break;
+            
+        case o_Last:
+            objv++;
+            objc--;
+            break;
+
+        }
+    }
+    if (objc < 2) {
+        Tcl_AppendResult(interp, usage, NULL);
+        return TCL_ERROR;
+    }
+    tag = Tcl_GetStringFromObj(objv[1], &len);
+    objv++;  objc--;
+
+    newNode = domAppendNewElementNode (parent, tag, namespace);
+    if (haveJsonType) {
+        newNode->info = jsonType;
+    }
+
+    cmdObj = NULL;
+    checkName = !TcldomDATA(dontCheckName);
+    checkCharData = !TcldomDATA(dontCheckCharData);
+    
+    if (objc > 1) {
+        if (haveJsonType) {
+            type = ELEMENT_NODE;
+        } else {
+            if (checkName && checkCharData) {
+                type = ELEMENT_NODE_CHK;
+            } else if (checkName) {
+                type = ELEMENT_NODE_ANAME_CHK;
+            } else if (checkCharData) {
+                type = ELEMENT_NODE_AVALUE_CHK;
+            } else {
+                type = ELEMENT_NODE;
+            }
+        }
+        if (nodecmd_processAttributes (interp, newNode, type, objc, objv,
+                                       &cmdObj, flags) != TCL_OK) {
+            return TCL_ERROR;
+        }
+        if (cmdObj) {
+            ret = nodecmd_appendFromScript(interp, newNode, cmdObj);
+            if (ret == TCL_OK) {
+                if (newNode->firstChild == NULL && flags & FS_NOT_EMPTY) {
+                    domDeleteNode (newNode, NULL, NULL);
+                    return TCL_OK;
+                }
+                parent->ownerDocument->nodeFlags |= NEEDS_RENUMBERING;
+            }
+            return ret;
+        } else {
+            if (flags & FS_NOT_EMPTY) {
+                domDeleteNode (newNode, NULL, NULL);
+                return TCL_OK;
+            }
+        }
+    }
+    return TCL_OK;
+}
+
+/*----------------------------------------------------------------------------
+|   tDOM_fsinsertNodeCmd
+|
+\---------------------------------------------------------------------------*/
+int
+tDOM_fsinsertNodeCmd (
+    ClientData      UNUSED(clientData),
+    Tcl_Interp    * interp,
+    int             objc,
+    Tcl_Obj *const  objv[]
+) {
+    domNode *parent, *newNode = NULL;
+    domException exception;
+
+    Tcl_ResetResult (interp);
+
+    if (objc != 2) {
+        Tcl_AppendResult (interp, "::tdom::fsinsertNode <node>", NULL);
+        return TCL_ERROR;
+    }
+
+    /*------------------------------------------------------------------------
+    |   Need parent node to get the owner document and to append new 
+    |   child tag to it. The current parent node is stored on the stack.
+    |
+    \-----------------------------------------------------------------------*/
+
+    parent = nodecmd_currentNode(interp);
+    if (parent == NULL) {
+        Tcl_AppendResult(interp, "called outside domNode context", NULL);
+        return TCL_ERROR;
+    }
+
+    newNode = tcldom_getNodeFromObj (interp, objv[1]);
+    if (!newNode) {
+        return TCL_ERROR;
+    }
+    exception = domAppendChild (parent, newNode);
+    if (exception != OK) {
+        Tcl_AppendResult (interp, domException2String(exception), NULL);
+        return TCL_ERROR;
+    }
+    tcldom_setInterpAndReturnVar (interp, newNode, NULL);
+    return TCL_OK;
+}
 
 /*----------------------------------------------------------------------------
 |   tcldom_createDocument
@@ -5185,31 +6846,26 @@ int tcldom_DocObjCmd (
 \---------------------------------------------------------------------------*/
 static
 int tcldom_createDocument (
-    ClientData  clientData,
+    ClientData  UNUSED(clientData),
     Tcl_Interp *interp,
     int         objc,
     Tcl_Obj    * const objv[]
 )
 {
-    int          setVariable = 0;
     domDocument *doc;
     Tcl_Obj     *newObjName = NULL;
 
+    GetTcldomDATA;
 
     CheckArgs(2,3,1,"docElemName ?newObjVar?");
 
     if (objc == 3) {
         newObjName = objv[2];
-        setVariable = 1;
     }
 
-    doc = domCreateDocument(interp, NULL, Tcl_GetString(objv[1]));
-    if (doc == NULL) {
-        return TCL_ERROR;
-    }
-
-    return tcldom_returnDocumentObj(interp, doc, setVariable, newObjName, 1,
-                                    0);
+    CheckName(interp, Tcl_GetString(objv[1]), "root element", 0);
+    doc = domCreateDocument(NULL, Tcl_GetString(objv[1]));
+    return tcldom_returnDocumentObj(interp, doc, newObjName, 1, 0);
 }
 
 /*----------------------------------------------------------------------------
@@ -5218,28 +6874,42 @@ int tcldom_createDocument (
 \---------------------------------------------------------------------------*/
 static
 int tcldom_createDocumentNode (
-    ClientData  clientData,
+    ClientData  UNUSED(clientData),
     Tcl_Interp *interp,
     int         objc,
     Tcl_Obj    * const objv[]
 )
 {
-    int          setVariable = 0;
+    int          jsonType = 0, index;
     domDocument *doc;
     Tcl_Obj     *newObjName = NULL;
 
-
-    CheckArgs(1,2,1,"?newObjVar?");
+    static const char *options[] = {"-jsonType", NULL};
+    
+    CheckArgs(1,4,1,"?-jsonType jsonType? ?newObjVar?");
 
     if (objc == 2) {
         newObjName = objv[1];
-        setVariable = 1;
+    }
+    if (objc > 2) {
+        if (Tcl_GetIndexFromObj(interp, objv[1], options, "option",
+                                0, &index) != TCL_OK) {
+            return TCL_ERROR;
+        }
+        Tcl_ResetResult(interp);
+        if (Tcl_GetIndexFromObj(interp, objv[2], jsonTypes, "jsonType",
+                                0, &jsonType) != TCL_OK) {
+            return TCL_ERROR;
+        }
+        if (objc == 4) {
+            newObjName = objv[3];
+        }
     }
 
     doc = domCreateDoc(NULL, 0);
-
-    return tcldom_returnDocumentObj(interp, doc, setVariable, newObjName, 1,
-                                    0);
+    doc->rootNode->info = jsonType;
+    
+    return tcldom_returnDocumentObj(interp, doc, newObjName, 1, 0);
 }
 
 /*----------------------------------------------------------------------------
@@ -5248,79 +6918,139 @@ int tcldom_createDocumentNode (
 \---------------------------------------------------------------------------*/
 static
 int tcldom_createDocumentNS (
-    ClientData  clientData,
+    ClientData  UNUSED(clientData),
     Tcl_Interp *interp,
     int         objc,
     Tcl_Obj    * const objv[]
 )
 {
-    int          setVariable = 0;
+    domLength    len;
+    char        *uri;
     domDocument *doc;
     Tcl_Obj     *newObjName = NULL;
 
+    GetTcldomDATA;
 
     CheckArgs(3,4,1,"uri docElemName ?newObjVar?");
 
     if (objc == 4) {
         newObjName = objv[3];
-        setVariable = 1;
     }
 
-    doc = domCreateDocument(interp, Tcl_GetString(objv[1]),
-                            Tcl_GetString(objv[2]));
-    if (doc == NULL) {
-        return TCL_ERROR;
+    CheckName(interp, Tcl_GetString(objv[2]), "root element", 1);
+    uri = Tcl_GetStringFromObj (objv[1], &len);
+    if (len == 0) {
+        if (!TcldomDATA(dontCheckName)) {
+            if (!domIsNCNAME (Tcl_GetString(objv[2]))) {
+                SetResult ("Missing URI in Namespace declaration");
+                return TCL_ERROR;
+            }
+        }
+        doc = domCreateDocument (NULL, Tcl_GetString(objv[2]));
+    } else {
+        doc = domCreateDocument (uri, Tcl_GetString(objv[2]));
     }
-
-    return tcldom_returnDocumentObj(interp, doc, setVariable, newObjName, 1,
-                                    0);
+    return tcldom_returnDocumentObj (interp, doc, newObjName, 1, 0);
 }
 
-
 /*----------------------------------------------------------------------------
-|   tcldom_setResultEncoding
+|   tcldom_createFromTypedList
 |
 \---------------------------------------------------------------------------*/
 static
-int tcldom_setResultEncoding (
-    ClientData  clientData,
+int tcldom_createFromTypedList (
+    ClientData  UNUSED(clientData),
     Tcl_Interp *interp,
     int         objc,
     Tcl_Obj    * const objv[]
 )
 {
-    GetTcldomTSD()
+    domDocument *doc;
+    Tcl_Obj     *newObjName = NULL;
 
-    TEncoding *encoding;
-    char      *encodingName;
+    CheckArgs(2,3,1,"typedList ?newObjVar?");
 
-    CheckArgs(1,2,1,"?encodingName?");
-    if (objc == 1) {
-        if (TSD(Encoding_to_8bit) == NULL) {
-            Tcl_AppendResult(interp, "UTF-8", NULL);
-        } else {
-            Tcl_AppendResult(interp, TSD(Encoding_to_8bit->name), NULL);
-        }
-        return TCL_OK;
+    if (objc == 3) {
+        newObjName = objv[2];
     }
-    encodingName = Tcl_GetString(objv[1]);
-    if ( (strcmp(encodingName, "UTF-8")==0)
-       ||(strcmp(encodingName, "UTF8")==0)
-       ||(strcmp(encodingName, "utf-8")==0)
-       ||(strcmp(encodingName, "utf8")==0)) {
 
-        TSD(Encoding_to_8bit) = NULL;
-    } else {
-        encoding = tdom_GetEncoding ( encodingName );
-        if (encoding == NULL) {
-             Tcl_AppendResult(interp, "encoding not found", NULL);
-             return TCL_ERROR;
-        }
-        TSD(Encoding_to_8bit) = encoding;
+    doc = TypedList2DOM (interp, objv[1]);
+    if (doc == NULL) {
+        return TCL_ERROR;
     }
-    return TCL_OK;
+    return tcldom_returnDocumentObj(interp, doc, newObjName, 1, 0);
 }
 
+/* Helper function to build up the error string message in a central
+ * place. Caller must provide byteIndex; line is expected to be > 0 if
+ * line/column information is given. */
+void tcldom_reportErrorLocation (
+    Tcl_Interp *interp,
+    int before,
+    int after,
+    XML_Size line,
+    XML_Size column,
+    char *xmlstring,
+    const char *entity,
+    XML_Index byteIndex,
+    const char *errStr
+    )
+{
+    char s[200], sb[25], sl[25], sc[25];
+    char *d = NULL, *buf;
+    domLength i, ind;
+
+    if (before > 197 || after > 197) {
+        d = MALLOC (sizeof (char) * ((before > after ? before + 3 : after + 1)));
+        buf = d;
+    } else {
+        buf = s;
+    }
+    Tcl_ResetResult(interp);
+    Tcl_AppendResult (interp, "error \"", errStr, "\"", NULL);
+    if (entity) {
+        Tcl_AppendResult (interp, " in entity \"", entity, "\"", NULL);
+    }
+    if (line) {
+        sprintf(sl, "%" TDOM_LS_MODIFIER "d", line);
+        sprintf(sc, "%" TDOM_LS_MODIFIER "d", column);
+        Tcl_AppendResult (interp, " at line ", sl, " character ", sc, NULL);
+        
+    } else {
+        sprintf(sb, "%" TDOM_LS_MODIFIER "d", byteIndex);
+        Tcl_AppendResult (interp, " at position ", sb, NULL);
+    }
+    if (xmlstring) {
+        Tcl_AppendResult (interp, "\n\"", NULL);
+        ind = 0;
+        buf[0] = '\0';
+        for (i = (byteIndex < before ? 0 : (domLength)(byteIndex - before));
+             i <= byteIndex;
+             i++) {
+            buf[ind] = xmlstring[i];
+            ind++;
+        }
+        buf[ind] = '\0';
+        Tcl_AppendResult(interp, buf, " <--Error-- ", NULL);
+        ind = 0;
+        buf[0] = '\0';
+        if (xmlstring[byteIndex]) {
+            for (i = (domLength)(byteIndex + 1); i < (domLength)(byteIndex + after); i++) {
+                if (!xmlstring[i]) {
+                    break;
+                }
+                buf[ind] = xmlstring[i];
+                ind++;
+            }
+            buf[ind] = '\0';
+            Tcl_AppendResult(interp, buf, NULL);
+        }
+        Tcl_AppendResult(interp, "\"",NULL);
+    }
+    if (d) {
+        FREE (d);
+    }
+}
 
 /*----------------------------------------------------------------------------
 |   tcldom_parse
@@ -5328,43 +7058,82 @@ int tcldom_setResultEncoding (
 \---------------------------------------------------------------------------*/
 static
 int tcldom_parse (
-    ClientData  clientData,
+    ClientData  UNUSED(clientData),
     Tcl_Interp *interp,
     int         objc,
     Tcl_Obj    * const objv[]
 )
 {
-    GetTcldomTSD()
+    GetTcldomDATA;
 
     char        *xml_string, *option, *errStr, *channelId, *baseURI = NULL;
-    char        *extResolver = NULL;
-    CONST84 char *interpResult;
-    int          optionIndex, value, xml_string_len, mode;
+    char        *jsonRoot = NULL;
+    Tcl_Obj     *extResolver = NULL;
+    Tcl_Obj     *feedbackCmd = NULL;
+    const char  *interpResult;
+    int          optionIndex, value, mode;
+    domLength    xml_string_len;
+    int          jsonmaxnesting = JSON_MAX_NESTING;
     int          ignoreWhiteSpaces   = 1;
+    int          takeJSONParser      = 0;
     int          takeSimpleParser    = 0;
     int          takeHTMLParser      = 0;
-    int          setVariable         = 0;
+    int          takeGUMBOParser     = 0;
+    int          ignorexmlns         = 0;
     int          feedbackAfter       = 0;
     int          useForeignDTD       = 0;
     int          paramEntityParsing  = (int)XML_PARAM_ENTITY_PARSING_ALWAYS;
+    int          keepCDATA           = 0;
+    int          forest              = 0;
+    int          status              = 0;
+    double       maximumAmplification = 0.0;
+    long         activationThreshold = 0;
+    domParseForestErrorData forestError;
     domDocument *doc;
     Tcl_Obj     *newObjName = NULL;
     XML_Parser   parser;
     Tcl_Channel  chan = (Tcl_Channel) NULL;
-
-    static CONST84 char *parseOptions[] = {
+    Tcl_CmdInfo  cmdInfo;
+#ifndef TDOM_NO_SCHEMA
+    SchemaData  *sdata = NULL;
+#endif
+    static const char *parseOptions[] = {
         "-keepEmpties",           "-simple",        "-html",
         "-feedbackAfter",         "-channel",       "-baseurl",
         "-externalentitycommand", "-useForeignDTD", "-paramentityparsing",
+        "-feedbackcmd",           "-json",          "-jsonroot",
+#ifdef TDOM_HAVE_GUMBO
+        "-html5",
+#endif
+#ifndef TDOM_NO_SCHEMA
+        "-validateCmd",
+#endif
+        "-jsonmaxnesting",        "-ignorexmlns",   "--",
+        "-keepCDATA",
+        "-billionLaughsAttackProtectionMaximumAmplification",
+        "-billionLaughsAttackProtectionActivationThreshold",
+        "-forest",
         NULL
     };
     enum parseOption {
         o_keepEmpties,            o_simple,         o_html,
         o_feedbackAfter,          o_channel,        o_baseurl,
-        o_externalentitycommand,  o_useForeignDTD,  o_paramentityparsing
+        o_externalentitycommand,  o_useForeignDTD,  o_paramentityparsing,
+        o_feedbackcmd,            o_json,           o_jsonroot,
+#ifdef TDOM_HAVE_GUMBO
+        o_htmlfive,
+#endif
+#ifndef TDOM_NO_SCHEMA
+        o_validateCmd,
+#endif
+        o_jsonmaxnesting,         o_ignorexmlns,    o_LAST,
+        o_keepCDATA,
+        o_billionLaughsAttackProtectionMaximumAmplification,
+        o_billionLaughsAttackProtectionActivationThreshold,
+        o_forest
     };
 
-    static CONST84 char *paramEntityParsingValues[] = {
+    static const char *paramEntityParsingValues[] = {
         "always",
         "never",
         "notstandalone",
@@ -5375,7 +7144,7 @@ int tcldom_parse (
         EXPAT_PARAMENTITYPARSINGNEVER,
         EXPAT_PARAMENTITYPARSINGNOTSTANDALONE
     };
-    
+
     while (objc > 1) {
         option = Tcl_GetString(objv[1]);
         if (option[0] != '-') {
@@ -5383,6 +7152,10 @@ int tcldom_parse (
         }
         if (Tcl_GetIndexFromObj(interp, objv[1], parseOptions, "option", 0,
                                  &optionIndex) != TCL_OK) {
+            if (chan == NULL && (takeJSONParser || objc <= 3)) {
+                /* A string starting with '-' may be a valid JSON document. */
+                break;
+            }
             return TCL_ERROR;
         }
 
@@ -5392,14 +7165,51 @@ int tcldom_parse (
             ignoreWhiteSpaces = 0;
             objv++;  objc--; continue;
 
+        case o_json:
+            if (takeGUMBOParser || takeHTMLParser) {
+                SetResult("The options -html, -html5 and -json are "
+                          "mutually exclusive.");
+                return TCL_ERROR;
+            }
+            takeJSONParser = 1;
+            objv++;  objc--; continue;
+            
+        case o_jsonroot:
+            objv++; objc--;
+            if (objc > 1) {
+                jsonRoot = Tcl_GetString(objv[1]);
+            } else {
+                SetResult("The \"dom parse\" option \"-jsonroot\" "
+                          "expects the document element name of the "
+                          "DOM tree to create as argument.");
+                return TCL_ERROR;
+            }
+            objv++; objc--; continue;
+            
         case o_simple:
             takeSimpleParser = 1;
             objv++;  objc--; continue;
 
         case o_html:
+            if (takeGUMBOParser || takeJSONParser) {
+                SetResult("The options -html, -html5 and -json are "
+                          "mutually exclusive.");
+                return TCL_ERROR;
+            }
             takeSimpleParser = 1;
             takeHTMLParser = 1;
             objv++;  objc--; continue;
+
+#ifdef TDOM_HAVE_GUMBO
+        case o_htmlfive:
+            if (takeHTMLParser || takeJSONParser) {
+                SetResult("The options -html, -html5 and -json are "
+                          "mutually exclusive.");
+                return TCL_ERROR;
+            }
+            takeGUMBOParser = 1;
+            objv++;  objc--; continue;
+#endif
             
         case o_feedbackAfter:
             objv++; objc--;
@@ -5411,9 +7221,14 @@ int tcldom_parse (
                 }
             } else {
                 SetResult("The \"dom parse\" option \"-feedbackAfter\" requires"
-                          " an integer as argument.");
+                          " a positive integer as argument.");
                 return TCL_ERROR;
             }
+            if (feedbackAfter <= 0) {
+                SetResult("The \"dom parse\" option \"-feedbackAfter\" requires"
+                          " a positive integer as argument.");
+                return TCL_ERROR;
+            }                
             objv++; objc--;
             continue;
 
@@ -5423,7 +7238,7 @@ int tcldom_parse (
                 channelId = Tcl_GetString(objv[1]);
             } else {
                 SetResult("The \"dom parse\" option \"-channel\" "
-                          "requires a tcl channel as argument.");
+                          "requires a Tcl channel as argument.");
                 return TCL_ERROR;
             }
             chan = Tcl_GetChannel(interp, channelId, &mode);
@@ -5454,7 +7269,7 @@ int tcldom_parse (
         case o_externalentitycommand:
             objv++; objc--;
             if (objc > 1) {
-                extResolver = tdomstrdup (Tcl_GetString (objv[1]));
+                extResolver = objv[1];
             } else {
                 SetResult("The \"dom parse\" option \"-externalentitycommand\" "
                           "requires a script as argument.");
@@ -5471,7 +7286,8 @@ int tcldom_parse (
                     return TCL_ERROR;
                 }
             } else {
-                SetResult(dom_usage);
+                SetResult("The \"dom parse\" option \"-useForeignDTD\" "
+                          "requires a boolean as argument.");
                 return TCL_ERROR;
             }
             objv++; objc--;
@@ -5504,83 +7320,221 @@ int tcldom_parse (
             objv++; objc--;
             objv++; objc--;
             continue;
+
+        case o_feedbackcmd:
+            objv++; objc--;
+            if (objc > 1) {
+                feedbackCmd = objv[1];
+            } else {
+                SetResult("The \"dom parse\" option \"-feedbackcmd\" "
+                          "requires a script as argument.");
+                return TCL_ERROR;
+            }
+            objv++; objc--;
+            continue;
+            
+        case o_ignorexmlns:
+            ignorexmlns = 1;
+            objv++;  objc--; continue;
+
+        case o_jsonmaxnesting:
+            objv++; objc--;
+            if (objc < 2) {
+                SetResult("The \"dom parse\" option \"-jsonmaxnesting\" "
+                          "requires an integer as argument.");
+                return TCL_ERROR;
+            }
+            if (Tcl_GetIntFromObj(interp, objv[1], &jsonmaxnesting)
+                != TCL_OK) {
+                SetResult("-jsonmaxnesting must have an integer argument");
+                return TCL_ERROR;
+            }
+            if (jsonmaxnesting < 0) {
+                SetResult("The value of -jsonmaxnesting cannot be negative");
+                return TCL_ERROR;
+            }
+            objv++;  objc--; continue;
+                        
+        case o_LAST:
+            objv++;  objc--; break;
+            
+        case o_keepCDATA:
+            keepCDATA = 1;
+            objv++;  objc--; continue;
+
+        case o_billionLaughsAttackProtectionMaximumAmplification:
+            objv++; objc--;
+            if (objc < 2) {
+                SetResult("The \"dom parse\" option \""
+                          "-billionLaughsAttackProtectionMaximumAmplification"
+                          "\" requires a float >= 1.0 as argument.");
+                return TCL_ERROR;
+            }
+            if (Tcl_GetDoubleFromObj (interp, objv[1], &maximumAmplification)
+                != TCL_OK) {
+                SetResult("The \"dom parse\" option \""
+                          "-billionLaughsAttackProtectionMaximumAmplification"
+                          "\" requires a float >= 1.0 as argument.");
+                return TCL_ERROR;
+            }
+            if (maximumAmplification > (double)FLT_MAX || maximumAmplification < 1.0) {
+                SetResult("The \"dom parse\" option \""
+                          "-billionLaughsAttackProtectionMaximumAmplification"
+                          "\" requires a float >= 1.0 as argument.");
+                return TCL_ERROR;
+            }
+            objv++;  objc--; continue;
+
+        case o_billionLaughsAttackProtectionActivationThreshold:
+            objv++; objc--;
+            if (objc < 2) {
+                SetResult("The \"dom parse\" option \""
+                          "-billionLaughsAttackProtectionActivationThreshold"
+                          "\" requires a long > 0 as argument.");
+                return TCL_ERROR;
+            }
+            if (Tcl_GetLongFromObj (interp, objv[1], &activationThreshold)
+                != TCL_OK) {
+                SetResult("The \"dom parse\" option \""
+                          "-billionLaughsAttackProtectionActivationThreshold"
+                          "\" requires a long > 0 as argument.");
+                return TCL_ERROR;
+            }
+            if (activationThreshold < 1) {
+                SetResult("The \"dom parse\" option \""
+                          "-billionLaughsAttackProtectionActivationThreshold"
+                          "\" requires a long > 0 as argument.");
+                return TCL_ERROR;
+            }
+            objv++;  objc--; continue;
+            
+#ifndef TDOM_NO_SCHEMA
+        case o_validateCmd:
+            objv++; objc--;
+            if (objc < 2) {
+                SetResult("The \"dom parse\" option \"-validateCmd\" "
+                          "requires a tDOM validation command as argument.");
+                return TCL_ERROR;
+            }
+            if (!Tcl_GetCommandInfo(interp, Tcl_GetString(objv[1]),
+                                    &cmdInfo)) {
+                SetResult3("The \"-validateCmd\" argument \"",
+                           Tcl_GetString(objv[1]),
+                           "\" is not a tDOM validation command.");
+                return TCL_ERROR;
+            }
+            if (cmdInfo.objProc != tDOM_schemaInstanceCmd) {
+                SetResult3("The \"-validateCmd\" argument \"",
+                           Tcl_GetString(objv[1]),
+                           "\" is not a tDOM validation command.");
+                return TCL_ERROR;
+            }
+            sdata = (SchemaData *) cmdInfo.objClientData;
+            objv++;  objc--; continue;
+#endif
+        case o_forest:
+            forest = 1;
+            forestError.errorLine = 0;
+            forestError.errorColumn = 0;
+            forestError.byteIndex = 0;
+            forestError.errorCode = 0;
+            objv++;  objc--; continue;
+            
+        }
+        if ((enum parseOption) optionIndex == o_LAST) break;
+    }
+
+    if (feedbackAfter && !feedbackCmd) {
+        if (!Tcl_GetCommandInfo(interp, "::dom::domParseFeedback", 
+                                &cmdInfo)) {
+            SetResult("If -feedbackAfter is used, "
+                      "-feedbackcmd must also be used.");
+            return TCL_ERROR;
         }
     }
-    
     if (chan == NULL) {
         if (objc < 2) {
-            SetResult(dom_usage);
+            Tcl_WrongNumArgs (interp, 1, objv, "?options? ?data? ?objvar?");
             return TCL_ERROR;
         }
         xml_string = Tcl_GetStringFromObj( objv[1], &xml_string_len);
         if (objc == 3) {
             newObjName = objv[2];
-            setVariable = 1;
         }
     } else {
         if (objc > 2) {
-            SetResult(dom_usage);
+            SetResult("Too much arguments.");
             return TCL_ERROR;
         }
         xml_string = NULL;
         xml_string_len = 0;
-        if (takeSimpleParser || takeHTMLParser) {
-            Tcl_AppendResult(interp, "simple and/or HTML parser(s) "
+        if (takeSimpleParser || takeHTMLParser || takeJSONParser
+#ifdef TDOM_HAVE_GUMBO
+                || takeGUMBOParser
+#endif
+            ) {
+            Tcl_AppendResult(interp, "simple, JSON and HTML parser "
                              " don't support channel reading", NULL);
             return TCL_ERROR;
         }
         if (objc == 2) {
             newObjName = objv[1];
-            setVariable = 1;
         }
     }
 
+#ifdef TDOM_HAVE_GUMBO
+    if (takeGUMBOParser) {
+        if (xml_string_len > UINT_MAX) {
+            SetResult ("The Gumbo library doesn't support strings longer than"
+                       " 4 gigabytes.");
+            return TCL_ERROR;
+        }
+        doc = HTML_GumboParseDocument(xml_string, ignoreWhiteSpaces,
+                                      ignorexmlns);
+        return tcldom_returnDocumentObj (interp, doc, newObjName, 1, 0);
+    }
+#endif
+    
+    if (takeJSONParser) {
+        domLength byteIndex;
+
+        errStr = NULL;
+
+        doc = JSON_Parse (xml_string, jsonRoot, jsonmaxnesting, &errStr,
+                          &byteIndex);
+        if (doc) {
+            return tcldom_returnDocumentObj (interp, doc, newObjName, 1, 0);
+        } else {
+            tcldom_reportErrorLocation(interp, 20, 20, 0, 0, xml_string, NULL,
+                                       byteIndex, errStr);
+            return TCL_ERROR;
+        }
+    }
+    
     if (takeSimpleParser) {
-        char s[50];
-        int  byteIndex, i;
+        domLength byteIndex;
 
         errStr = NULL;
 
         if (takeHTMLParser) {
             doc = HTML_SimpleParseDocument(xml_string, ignoreWhiteSpaces,
-                                           &byteIndex, &errStr);
+                                           forest, &byteIndex, &errStr);
         } else {
             doc = XML_SimpleParseDocument(xml_string, ignoreWhiteSpaces,
+                                          keepCDATA, forest,
                                           baseURI, extResolver,
                                           &byteIndex, &errStr);
         }
         if (errStr != NULL) {
             domFreeDocument (doc, NULL, interp);
-
-            Tcl_ResetResult(interp);
-            sprintf(s, "%d", byteIndex);
-            Tcl_AppendResult(interp, "error \"", errStr, "\" at position ", 
-                             s, NULL);
-            if (byteIndex != -1) {
-                Tcl_AppendResult(interp, "\n\"", NULL);
-                s[1] = '\0';
-                for (i=-80; i < 80; i++) {
-                    if ((byteIndex+i)>=0) {
-                        if (xml_string[byteIndex+i]) {
-                            s[0] = xml_string[byteIndex+i];
-                            Tcl_AppendResult(interp, s, NULL);
-                            if (i==0) {
-                                Tcl_AppendResult(interp, " <--Error-- ", NULL);
-                            }
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                Tcl_AppendResult(interp, "\"",NULL);
-            }
+            tcldom_reportErrorLocation(interp, 80, 80, 0, 0, xml_string, NULL,
+                                       byteIndex, errStr);
             if (takeHTMLParser) {
                 FREE(errStr);
             }
             return TCL_ERROR;
         }
-        return tcldom_returnDocumentObj (interp, doc, setVariable, newObjName,
-                                         1, 0);
+        return tcldom_returnDocumentObj (interp, doc, newObjName, 1, 0);
     }
 
 #ifdef TDOM_NO_EXPAT
@@ -5588,68 +7542,286 @@ int tcldom_parse (
     return TCL_ERROR;
 #else
     parser = XML_ParserCreate_MM(NULL, MEM_SUITE, NULL);
-    Tcl_ResetResult(interp);
+#ifndef TDOM_NO_SCHEMA
+    if (sdata) {
+        if (sdata->validationState != VALIDATION_READY) {
+            XML_ParserFree(parser);
+            SetResult ("The configured schema command is busy");
+            return TCL_ERROR;
+        }
+        sdata->inuse++;
+        sdata->parser = parser;
+    }
+#endif
+#if defined(XML_DTD) && (XML_MAJOR_VERSION == 2) && (XML_MINOR_VERSION >= 4)
+    if (maximumAmplification >= 1.0f) {
+        if (XML_SetBillionLaughsAttackProtectionMaximumAmplification (
+                parser, (float)maximumAmplification) == XML_FALSE) {
+            SetResult("The \"dom parse\" option \""
+                      "-billionLaughsAttackProtectionMaximumAmplification"
+                      "\" requires a float >= 1.0 as argument.");
+            XML_ParserFree(parser);
+            return TCL_ERROR;
+        }
+    }
+    if (activationThreshold > 0) {
+        if (XML_SetBillionLaughsAttackProtectionActivationThreshold (
+                parser, activationThreshold) == XML_FALSE) {
+            XML_ParserFree(parser);
+            SetResult("The \"dom parse\" option \""
+                      "-billionLaughsAttackProtectionActivationThreshold"
+                      "\" requires a long > 0 as argument.");
+            return TCL_ERROR;
+        }
+    }
+#endif
 
+    Tcl_ResetResult(interp);
     doc = domReadDocument(parser, xml_string,
                           xml_string_len,
                           ignoreWhiteSpaces,
-                          TSD(Encoding_to_8bit),
-                          TSD(storeLineColumn),
+                          keepCDATA,
+                          TcldomDATA(storeLineColumn),
+                          ignorexmlns,
                           feedbackAfter,
+                          feedbackCmd,
                           chan,
                           baseURI,
                           extResolver,
                           useForeignDTD,
+                          forest,
                           paramEntityParsing,
-                          interp);
+#ifndef TDOM_NO_SCHEMA
+                          sdata,
+#endif
+                          interp,
+                          &forestError,
+                          &status);
+#ifndef TDOM_NO_SCHEMA
+    if (sdata) {
+        sdata->inuse--;
+        tDOM_schemaReset (sdata);
+    }
+#endif
     if (doc == NULL) {
-        char s[50];
-        long byteIndex, i;
-
-        interpResult = Tcl_GetStringResult(interp);
-        if (interpResult[0] == '\0') {
-            /* If the interp result isn't empty, then there was an error
-               in an enternal entity and the interp result has already the
-               error msg. If we don't got a document, but interp result is
-               empty, the error occured in the main document and we
-               build the error msg as follows. */
-            sprintf(s, "%ld", XML_GetCurrentLineNumber(parser));
-            Tcl_AppendResult(interp, "error \"", 
-                             XML_ErrorString(XML_GetErrorCode(parser)),
-                             "\" at line ", s, " character ", NULL);
-            sprintf(s, "%ld", XML_GetCurrentColumnNumber(parser));
-            Tcl_AppendResult(interp, s, NULL);
-            byteIndex = XML_GetCurrentByteIndex(parser);
-            if ((byteIndex != -1) && (chan == NULL)) {
-                Tcl_AppendResult(interp, "\n\"", NULL);
-                s[1] = '\0';
-                for (i=-20; i < 40; i++) {
-                    if ((byteIndex+i)>=0) {
-                        if (xml_string[byteIndex+i]) {
-                            s[0] = xml_string[byteIndex+i];
-                            Tcl_AppendResult(interp, s, NULL);
-                            if (i==0) {
-                                Tcl_AppendResult(interp, " <--Error-- ", NULL);
-                            }
-                        } else {
-                            break;
-                        }
-                    }
+        char sl[50];
+        char sc[50];
+        
+        switch (status) {
+        case TCL_BREAK:
+            /* Abort of parsing by the application */
+            Tcl_ResetResult(interp);
+            XML_ParserFree(parser);
+            return TCL_OK;
+        default:
+            interpResult = Tcl_GetStringResult(interp);
+            if (interpResult[0] == '\0') {
+                /* If the interp result isn't empty, then there was an error
+                   in an external entity and the interp result has already the
+                   error msg. If we don't got a document, but interp result is
+                   empty, the error occurred in the main document and we
+                   build the error msg as follows. */
+                tcldom_reportErrorLocation (
+                    interp, 20, 40,
+                    (forest ? forestError.errorLine
+                     : XML_GetCurrentLineNumber(parser)),
+                    (forest ? forestError.errorColumn
+                     : XML_GetCurrentColumnNumber(parser)),
+                    xml_string, NULL,
+                    (forest ? forestError.byteIndex
+                     : XML_GetCurrentByteIndex(parser)),
+                    XML_ErrorString((forest ? forestError.errorCode
+                                     : XML_GetErrorCode(parser))));
+            } else {
+                if (status == TCL_OK) {
+                    /* For Tcl errors (in -externalentitycommand or
+                     * feedback callback) we leave the error msg in
+                     * the interpreter alone. If there wasn't a Tcl
+                     * error, there was a parsing error. Because the
+                     * interp has already an error msg, that parsing
+                     * error was in an external entity. Therefore, we
+                     * just add the place of the referencing entity in
+                     * the main document.*/
+                    sprintf(sl, "%" TDOM_LS_MODIFIER "d",
+                            XML_GetCurrentLineNumber(parser));
+                    Tcl_AppendResult(interp, ", referenced at line ", sl,
+                                     NULL);
+                    sprintf(sc, "%" TDOM_LS_MODIFIER "d",
+                            XML_GetCurrentColumnNumber(parser));
+                    Tcl_AppendResult(interp, " character ", sc, NULL);
                 }
-                Tcl_AppendResult(interp, "\"",NULL);
             }
+            XML_ParserFree(parser);
+            return TCL_ERROR;
         }
-        XML_ParserFree(parser);
-        return TCL_ERROR;
     }
     XML_ParserFree(parser);
 
-    return tcldom_returnDocumentObj (interp, doc, setVariable, newObjName, 1,
-                                     0);
+    return tcldom_returnDocumentObj (interp, doc, newObjName, 1, 0);
 #endif
 
 }
 
+static
+int tcldom_expatfeature (
+    int feature
+    ) 
+{
+    XML_Feature const *features = XML_GetFeatureList ();
+    while (features->feature != XML_FEATURE_END) {
+        if (features->feature == feature) {
+            return 1;
+        }
+        features++;
+    }
+    return 0;
+}
+
+/*----------------------------------------------------------------------------
+|   tcldom_featureinfo
+|
+\---------------------------------------------------------------------------*/
+static
+int tcldom_featureinfo (
+    ClientData  UNUSED(clientData),
+    Tcl_Interp *interp,
+    int         UNUSED(objc),
+    Tcl_Obj    * const objv[]
+)
+{
+    int featureIndex, result;
+    
+    static const char *features[] = {
+        "expatversion",      "expatmajorversion",  "expatminorversion",
+        "expatmicroversion", "dtd",                "ns",
+        "unknown",           "tdomalloc",          "lessns",
+        "html5",             "jsonmaxnesting",     "versionhash",
+        "pullparser",        "TCL_UTF_MAX",        "schema",
+        "largedata",
+        
+        NULL
+    };
+    enum feature {
+        o_expatversion,      o_expatmajorversion,  o_expatminorversion,
+        o_expatmicroversion, o_dtd,                o_ns,
+        o_unknown,           o_tdomalloc,          o_lessns,
+        o_html5,             o_jsonmaxnesting,     o_versionhash,
+        o_pullparser,        o_TCL_UTF_MAX,        o_schema,
+        o_largedata
+    };
+
+    /* objc is already checked by caller */
+    if (Tcl_GetIndexFromObj(interp, objv[1], features, "feature", 0,
+                            &featureIndex) != TCL_OK) {
+        return TCL_ERROR;
+    }
+
+    switch ((enum feature) featureIndex) {
+    case o_expatversion:
+        SetResult(XML_ExpatVersion());
+        break;
+    case o_expatmajorversion:
+        SetIntResult(XML_MAJOR_VERSION);
+        break;
+    case o_expatminorversion:
+        SetIntResult(XML_MINOR_VERSION);
+        break;
+    case o_expatmicroversion:
+        SetIntResult(XML_MICRO_VERSION);
+        break;
+    case o_dtd:
+        result = tcldom_expatfeature (XML_FEATURE_DTD);
+        SetBooleanResult(result);
+        break;
+    case o_ns:
+        result = tcldom_expatfeature (XML_FEATURE_NS);
+        SetBooleanResult(result);
+        break;
+    case o_unknown:       
+#ifdef TDOM_NO_UNKNOWN_CMD
+        result = 0;
+#else
+        result = 1;
+#endif
+        SetBooleanResult(result);
+        break;
+    case o_tdomalloc:
+#ifdef USE_NORMAL_ALLOCATOR
+        result = 0;
+#else
+        result = 1;
+#endif
+        SetBooleanResult(result);
+        break;
+    case o_lessns:
+#ifdef TDOM_LESS_NS
+        result = 1;
+#else
+        result = 0;
+#endif
+        SetBooleanResult(result);
+        break;
+    case o_html5:
+#ifdef TDOM_HAVE_GUMBO
+        result = 1;
+#else
+        result = 0;
+#endif
+        SetBooleanResult(result);
+        break;
+    case o_jsonmaxnesting:
+        SetIntResult(JSON_MAX_NESTING);
+        break;
+
+    case o_versionhash:
+        SetResult(FOSSIL_HASH);
+        break;
+    case o_pullparser:
+#ifndef TDOM_NO_PULL
+        result = 1;
+#else
+        result = 0;
+#endif
+        SetBooleanResult(result);
+        break;
+    case o_schema:
+#ifndef TDOM_NO_SCHEMA
+        result = 1;
+#else
+        result = 0;
+#endif
+        SetBooleanResult(result);
+        break;
+    case o_TCL_UTF_MAX:
+        SetIntResult(TCL_UTF_MAX);
+        break;
+    case o_largedata:
+#if TCL_MAJOR_VERSION < 9
+        result = 0;
+#else
+        if (sizeof (void *) >= 8) {
+#  ifdef _WIN32
+#    ifdef XML_LARGE_SIZE
+            result = 1;
+#    else
+            result = 0;
+#    endif
+#  else
+#    if defined XML_LARGE_SIZE || XML_CONTEXT_BYTES == 0
+            result = 1;
+#    else
+            result = 0;
+#    endif            
+#  endif            
+        } else {
+            result = 0;
+        }
+#endif        
+        SetBooleanResult(result);
+        break;
+    }
+    return TCL_OK;
+}
 
 /*----------------------------------------------------------------------------
 |   tcldom_DomObjCmd
@@ -5659,23 +7831,29 @@ int tcldom_DomObjCmd (
     ClientData   clientData,
     Tcl_Interp * interp,
     int          objc,
-    Tcl_Obj    * CONST objv[]
+    Tcl_Obj    * const objv[]
 )
 {
-    GetTcldomTSD()
+    GetTcldomDATA;
 
-    char        * method, tmp[300];
-    int           methodIndex, result, i, bool;
+    char        * method, tmp[300], *string, *option,
+                 *replacement;
+    int           methodIndex, result, i, boolVal, changed;
+    domLength     repllen;
     Tcl_CmdInfo   cmdInfo;
-    Tcl_Obj     * mobjv[MAX_REWRITE_ARGS];
+    Tcl_Obj     * mobjv[MAX_REWRITE_ARGS], *newObj, *storedErrMsg;
+    Tcl_DString   cleardString, escapedStr;
+    domNode     * parent;
 
-    static CONST84 char *domMethods[] = {
+    static const char *domMethods[] = {
         "createDocument",  "createDocumentNS",   "createNodeCmd",
-        "parse",           "setResultEncoding",  "setStoreLineColumn",
+        "createFromTypedList", "parse",          "setStoreLineColumn",
         "isCharData",      "isName",             "isPIName",
         "isQName",         "isComment",          "isCDATA",
         "isPIValue",       "isNCName",           "createDocumentNode",
         "setNameCheck",    "setTextCheck",       "setObjectCommands",
+        "featureinfo",     "isBMPCharData",      "clearString",
+        "isHTML5CustomName", "jsonEscape",       "fromScriptContext",
 #ifdef TCL_THREADS
         "attachDocument",  "detachDocument",
 #endif
@@ -5683,47 +7861,60 @@ int tcldom_DomObjCmd (
     };
     enum domMethod {
         m_createDocument,    m_createDocumentNS,   m_createNodeCmd,
-        m_parse,             m_setResultEncoding,  m_setStoreLineColumn,
+        m_createFromTypedList, m_parse,            m_setStoreLineColumn,
         m_isCharData,        m_isName,             m_isPIName,
         m_isQName,           m_isComment,          m_isCDATA,
         m_isPIValue,         m_isNCName,           m_createDocumentNode,
-        m_setNameCheck,      m_setTextCheck,       m_setObjectCommands
+        m_setNameCheck,      m_setTextCheck,       m_setObjectCommands,
+        m_featureinfo,       m_isBMPCharData,      m_clearString,
+        m_isHTML5CustomName, m_jsonEscape,         m_fromScriptContext
 #ifdef TCL_THREADS
         ,m_attachDocument,   m_detachDocument
 #endif
     };
 
-    static CONST84 char *nodeModeValues[] = {
+    static const char *nodeModeValues[] = {
         "automatic", "command", "token", NULL
     };
     enum nodeModeValue {
         v_automatic, v_command, v_token
     };
 
+    static const char *clearStringOptions[] = {
+        "-replace", NULL
+    };
+    enum clearStringOption {
+        o_replace
+    };
+    
     if (objc < 2) {
-        SetResult(dom_usage);
+        Tcl_WrongNumArgs (interp, 1, objv, "subcommand ?arg ...?");
         return TCL_ERROR;
     }
-    if (TSD(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {
-        TSD(dontCreateObjCommands) = 0;
+    if (TcldomDATA(domCreateCmdMode) == DOM_CREATECMDMODE_AUTO) {
+        TcldomDATA(dontCreateObjCommands) = 0;
     }
     method = Tcl_GetString(objv[1]);
-    if (Tcl_GetIndexFromObj(NULL, objv[1], domMethods, "method", 0,
+    if (Tcl_GetIndexFromObj(interp, objv[1], domMethods, "method", 0,
                             &methodIndex) != TCL_OK) {
         /*--------------------------------------------------------
         |   try to find method implemented as normal Tcl proc
         \-------------------------------------------------------*/
         if ((strlen(method)-1) >= 270) {
-            SetResult("method name to long!");
+            SetResult("method name too long!");
             return TCL_ERROR;
         }
         sprintf(tmp, "::dom::DOMImplementation::%s", method);
         DBG(fprintf(stderr, "testing %s\n", tmp));
+        storedErrMsg = Tcl_GetObjResult (interp);
+        Tcl_IncrRefCount (storedErrMsg);
         result = Tcl_GetCommandInfo(interp, tmp, &cmdInfo);
         if (!result) {
-            SetResult(dom_usage);
+            SetResult(Tcl_GetString (storedErrMsg));
+            Tcl_DecrRefCount (storedErrMsg);
             return TCL_ERROR;
         }
+        Tcl_DecrRefCount (storedErrMsg);
         if (!cmdInfo.isNativeObjectProc) {
             SetResult("can't access Tcl level method!");
             return TCL_ERROR;
@@ -5736,8 +7927,9 @@ int tcldom_DomObjCmd (
         mobjv[1] = objv[0];
         for (i=2; i<objc; i++) mobjv[i] = objv[i];
         return cmdInfo.objProc(cmdInfo.objClientData, interp, objc, mobjv);
+        
     }
-    CheckArgs(2,12,1,dom_usage);
+    CheckArgs(2,12,1,"Too may arguments.");
     switch ((enum domMethod) methodIndex) {
 
         case m_createDocument:
@@ -5749,10 +7941,13 @@ int tcldom_DomObjCmd (
         case m_createDocumentNode:
             return tcldom_createDocumentNode (clientData, interp, --objc,
                                               objv+1);
+        case m_createFromTypedList:
+            return tcldom_createFromTypedList (clientData, interp, --objc,
+                                               objv+1);
         case m_createNodeCmd:
             return nodecmd_createNodeCmd(interp, --objc, objv+1,
-                                         !TSD(dontCheckName),
-                                         !TSD(dontCheckCharData));
+                                         !TcldomDATA(dontCheckName),
+                                         !TcldomDATA(dontCheckCharData));
         case m_parse:
             return tcldom_parse(clientData, interp, --objc, objv+1);
 
@@ -5762,7 +7957,7 @@ int tcldom_DomObjCmd (
                 char *cmdName, *errMsg;
                 domDocument *doc;
                 if (objc < 3) {
-                    SetResult(dom_usage);
+                    SetResult("Missing argument to attachDocument method.");
                     return TCL_ERROR;
                 }
                 cmdName = Tcl_GetString(objv[2]);
@@ -5771,7 +7966,7 @@ int tcldom_DomObjCmd (
                     SetResult(errMsg);
                     return TCL_ERROR;
                 }
-                return tcldom_returnDocumentObj(interp, doc, (objc == 4),
+                return tcldom_returnDocumentObj(interp, doc, 
                                                 (objc==4) ? objv[3] : NULL,
                                                 1, 0);
             }
@@ -5782,7 +7977,7 @@ int tcldom_DomObjCmd (
                 Tcl_CmdInfo cmdInfo;
                 domDocument *doc;
                 if (objc < 3) {
-                    SetResult(dom_usage);
+                    SetResult("Missing argument to detachDocument method.");
                     return TCL_ERROR;
                 }
                 cmdName = Tcl_GetString(objv[2]);
@@ -5803,37 +7998,34 @@ int tcldom_DomObjCmd (
             break;
 #endif
 
-        case m_setResultEncoding:
-            return tcldom_setResultEncoding(clientData, interp, --objc, objv+1);
-
         case m_setStoreLineColumn:
             if (objc == 3) {
-                if (Tcl_GetBooleanFromObj(interp, objv[2], &bool) != TCL_OK) {
+                if (Tcl_GetBooleanFromObj(interp, objv[2], &boolVal) != TCL_OK) {
                     return TCL_ERROR;
                 }
-                TSD(storeLineColumn) = bool;
+                TcldomDATA(storeLineColumn) = boolVal;
             }
-            SetBooleanResult(TSD(storeLineColumn));
+            SetBooleanResult(TcldomDATA(storeLineColumn));
             return TCL_OK;
 
         case m_setNameCheck:
             if (objc == 3) {
-                if (Tcl_GetBooleanFromObj(interp, objv[2], &bool) != TCL_OK) {
+                if (Tcl_GetBooleanFromObj(interp, objv[2], &boolVal) != TCL_OK) {
                     return TCL_ERROR;
                 }
-                TSD(dontCheckName) = !bool;
+                TcldomDATA(dontCheckName) = !boolVal;
             }
-            SetBooleanResult(!TSD(dontCheckName));
+            SetBooleanResult(!TcldomDATA(dontCheckName));
             return TCL_OK;
             
         case m_setTextCheck:
             if (objc == 3) {
-                if (Tcl_GetBooleanFromObj(interp, objv[2], &bool) != TCL_OK) {
+                if (Tcl_GetBooleanFromObj(interp, objv[2], &boolVal) != TCL_OK) {
                     return TCL_ERROR;
                 }
-                TSD(dontCheckCharData) = !bool;
+                TcldomDATA(dontCheckCharData) = !boolVal;
             }
-            SetBooleanResult(!TSD(dontCheckCharData));
+            SetBooleanResult(!TcldomDATA(dontCheckCharData));
             return TCL_OK;
             
         case m_setObjectCommands:
@@ -5844,20 +8036,20 @@ int tcldom_DomObjCmd (
                 }
                 switch ((enum nodeModeValue) i) {
                 case v_automatic:
-                    TSD(domCreateCmdMode) = DOM_CREATECMDMODE_AUTO;
-                    TSD(dontCreateObjCommands) = 0;
+                    TcldomDATA(domCreateCmdMode) = DOM_CREATECMDMODE_AUTO;
+                    TcldomDATA(dontCreateObjCommands) = 0;
                     break;
                 case v_command:
-                    TSD(domCreateCmdMode) = DOM_CREATECMDMODE_CMDS;
-                    TSD(dontCreateObjCommands) = 0;
+                    TcldomDATA(domCreateCmdMode) = DOM_CREATECMDMODE_CMDS;
+                    TcldomDATA(dontCreateObjCommands) = 0;
                     break;
                 case v_token:
-                    TSD(domCreateCmdMode) = DOM_CREATECMDMODE_TOKENS;
-                    TSD(dontCreateObjCommands) = 1;
+                    TcldomDATA(domCreateCmdMode) = DOM_CREATECMDMODE_TOKENS;
+                    TcldomDATA(dontCreateObjCommands) = 1;
                     break;
                 }
             }
-            switch (TSD(domCreateCmdMode)) {
+            switch (TcldomDATA(domCreateCmdMode)) {
             case DOM_CREATECMDMODE_AUTO:
                 SetResult("automatic");
                 break;
@@ -5912,8 +8104,93 @@ int tcldom_DomObjCmd (
             SetBooleanResult(domIsNCNAME(Tcl_GetString(objv[2])));
             return TCL_OK;
 
+        case m_featureinfo:
+            CheckArgs(3,3,2,"feature")
+            return tcldom_featureinfo(clientData, interp, --objc, objv+1);
+
+        case m_isBMPCharData:
+            CheckArgs(3,3,2,"string");
+            SetBooleanResult(domIsBMPChar(Tcl_GetString(objv[2])));
+            return TCL_OK;
+
+        case m_isHTML5CustomName:
+            CheckArgs(3,3,2,"string");
+            SetBooleanResult(domIsHTML5CustomName(Tcl_GetString(objv[2])));
+            return TCL_OK;
+
+        case m_jsonEscape:
+            CheckArgs(3,3,2,"string");
+            if (jsonEscape (interp, Tcl_GetString(objv[2]), &escapedStr,
+                            &changed) != TCL_OK) {
+                return TCL_ERROR;
+            }
+            if (changed) {
+                newObj = Tcl_NewStringObj (
+                    Tcl_DStringValue (&escapedStr),
+                    Tcl_DStringLength (&escapedStr));
+                Tcl_DStringFree (&escapedStr);
+                Tcl_SetObjResult (interp, newObj);
+            } else {
+                Tcl_SetObjResult (interp, objv[2]);
+            }
+            return TCL_OK;
+                    
+        case m_clearString:
+            CheckArgs(3,5,2,"?-replace ?replacement?? string");
+            if (objc >= 4) {
+                option = Tcl_GetString (objv[2]);
+                if (option[0] == '-' && option[1] == 'r') {
+                    if (Tcl_GetIndexFromObj (interp, objv[2],
+                                             clearStringOptions, "option",
+                                             0, &i) != TCL_OK) {
+                        return TCL_ERROR;
+                    }
+                } else {
+                    SetResult("expected: clearString ?-replace ?replacement?"
+                              " string");
+                    return TCL_ERROR;
+                }
+                objc--;
+                objv++;
+                if (objc == 4) {
+                    replacement = Tcl_GetStringFromObj (objv[2], &repllen);
+                    objc--;
+                    objv++;
+                } else {
+                    replacement = "\xEF\xBF\xBD\0";
+                    repllen = 3;
+                }
+            } else {
+                replacement = NULL;
+                repllen = 0;
+            }
+            string = Tcl_GetString (objv[2]);
+            domClearString (string, replacement, repllen, &cleardString,
+                            &changed);
+            if (changed) {
+                newObj = Tcl_NewStringObj (
+                    Tcl_DStringValue (&cleardString),
+                    Tcl_DStringLength (&cleardString));
+                Tcl_DStringFree (&cleardString);
+                Tcl_SetObjResult (interp, newObj);
+            } else {
+                Tcl_SetObjResult (interp, objv[2]);
+            }
+            return TCL_OK;
+
+        case m_fromScriptContext:
+            CheckArgs(2,3,2,"");
+            parent = nodecmd_currentNode (interp);
+            if (parent == NULL) {
+                Tcl_AppendResult (interp, "called outside fromScript context",
+                                  NULL);
+                return TCL_ERROR;
+            }
+            return tcldom_setInterpAndReturnVar (
+                interp, parent, (objc == 3) ? objv[2] : NULL
+                );
+        
     }
-    SetResult( dom_usage);
     return TCL_ERROR;
 }
 
@@ -5932,13 +8209,13 @@ int tcldom_EvalLocked (
     int          flag
 )
 {
-    int ret = TCL_OK;
+    int ret;
     domlock *dl = doc->lock;
 
     domLocksLock(dl, flag);
 
     Tcl_AllowExceptions(interp);
-    ret = Tcl_EvalObj(interp, objv[2]);
+    ret = Tcl_EvalObjEx(interp, objv[2], 0);
     if (ret == TCL_ERROR) {
         char msg[64 + TCL_INTEGER_SPACE];
         sprintf(msg, "\n    (\"%s %s\" body line %d)", Tcl_GetString(objv[0]),
@@ -5962,10 +8239,17 @@ int tcldom_RegisterDocShared (
 )
 {
     Tcl_HashEntry *entryPtr;
-    int refCount, newEntry;
+    int newEntry = 0;
+#ifdef DEBUG    
+    int refCount;
+#endif
 
     Tcl_MutexLock(&tableMutex);
+#ifdef DEBUG    
     refCount = ++doc->refCount;
+#else
+    ++doc->refCount;
+#endif
     entryPtr = Tcl_CreateHashEntry(&sharedDocs, (char*)doc, &newEntry);
     if (newEntry) {
         Tcl_SetHashValue(entryPtr, (ClientData)doc);
@@ -5998,10 +8282,14 @@ int tcldom_UnregisterDocShared (
         doc->refCount--;
         deleted = 0;
     } else {
-        Tcl_HashEntry *entryPtr = Tcl_FindHashEntry(&sharedDocs, (char*)doc);
-        if (entryPtr) {
-            Tcl_DeleteHashEntry(entryPtr);
-            deleted = 1;
+        if (tcldomInitialized) {
+            Tcl_HashEntry *entryPtr = Tcl_FindHashEntry(&sharedDocs, (char*)doc);
+            if (entryPtr) {
+                Tcl_DeleteHashEntry(entryPtr);
+                deleted = 1;
+            } else {
+                deleted = 0;
+            }
         } else {
             deleted = 0;
         }
@@ -6029,17 +8317,20 @@ int tcldom_CheckDocShared (
     int found = 0;
 
     Tcl_MutexLock(&tableMutex);
-    entryPtr = Tcl_FindHashEntry(&sharedDocs, (char*)doc);
-    if (entryPtr == NULL) {
-        found = 0;
-    } else {
-        tabDoc = (domDocument*)Tcl_GetHashValue(entryPtr);
-        found  = tabDoc ? 1 : 0;
+    if (tcldomInitialized) {
+        entryPtr = Tcl_FindHashEntry(&sharedDocs, (char*)doc);
+        if (entryPtr == NULL) {
+            found = 0;
+        } else {
+            tabDoc = (domDocument*)Tcl_GetHashValue(entryPtr);
+            found  = tabDoc ? 1 : 0;
+        }
     }
     Tcl_MutexUnlock(&tableMutex);
 
     if (found && doc != tabDoc) {
-        Tcl_Panic("document mismatch; doc=%p, in table=%p\n", doc, tabDoc);
+        Tcl_Panic("document mismatch; doc=%p, in table=%p\n", (void *)doc,
+                  (void *)tabDoc);
     }
 
     return found;
@@ -6057,10 +8348,11 @@ int tcldom_unknownCmd (
     ClientData   clientData,
     Tcl_Interp * interp,
     int          objc,
-    Tcl_Obj    * CONST objv[]
+    Tcl_Obj    * const objv[]
 )
 {
-    int          len, i, rc, openedParen, count, args;
+    int          i, rc, openedParen, count, args;
+    domLength    len;
     char        *cmd, *dot, *paren, *arg[MAX_REWRITE_ARGS], *object, *method;
     Tcl_DString  callString;
     Tcl_CmdInfo  cmdInfo;
@@ -6168,50 +8460,49 @@ int tcldom_unknownCmd (
         }
 
         method = cmd;
-            paren = strchr(cmd,'(');
-            args = 0;
-            if (paren) {
-                *paren = '\0';
-                paren++;
-                arg[args] = paren;
-                openedParen = 1;
-                while (*paren) {
-                    if (*paren == '\\') {
-                        (void) Tcl_Backslash(paren, &count);
-                        paren += count;
-                    } else if (*paren == ')') {
-                        openedParen--;
-                        if (openedParen==0) {
-                            *paren = '\0';
-                            args++;
-                            break;
-                        }
-                    } else if (*paren == '(') {
-                        openedParen++;
-                        paren++;
-                    } else if (*paren == ',') {
+        paren = strchr(cmd,'(');
+        args = 0;
+        if (paren) {
+            *paren = '\0';
+            paren++;
+            arg[args] = paren;
+            openedParen = 1;
+            while (*paren) {
+                if (*paren == '\\') {
+                    (void) Tcl_Backslash(paren, &count);
+                    paren += count;
+                } else if (*paren == ')') {
+                    openedParen--;
+                    if (openedParen==0) {
                         *paren = '\0';
-                        arg[++args] = paren+1;
-                        if (args >= MAX_REWRITE_ARGS) {
-                            SetResult( "too many args");
-                            return TCL_ERROR;
-                        }
-                        paren++;
-                    } else {
-                        paren++;
+                        args++;
+                        break;
                     }
-                }
-                if (openedParen!=0) {
-                    SetResult( "mismatched (");
-                    return TCL_ERROR;
+                } else if (*paren == '(') {
+                    openedParen++;
+                    paren++;
+                } else if (*paren == ',') {
+                    *paren = '\0';
+                    arg[++args] = paren+1;
+                    if (args >= MAX_REWRITE_ARGS) {
+                        SetResult( "too many args");
+                        return TCL_ERROR;
+                    }
+                    paren++;
+                } else {
+                    paren++;
                 }
             }
-            DBG(fprintf(stderr, "method=-%s- \n", method);
-                fprintf(stderr, "rest=-%s- \n", cmd);
-                for(i=0; i<args; i++) {
-                    fprintf(stderr, "args %d =-%s- \n", i, arg[i]);
-                }
-            )
+            if (openedParen!=0) {
+                SetResult( "mismatched (");
+                return TCL_ERROR;
+            }
+        }
+        DBG(fprintf(stderr, "method=-%s- \n", method);
+            fprintf(stderr, "rest=-%s- \n", cmd);
+            for(i=0; i<args; i++) {
+                fprintf(stderr, "args %d =-%s- \n", i, arg[i]);
+            })
 
         /*----------------------------------------------------------------
         |   final call

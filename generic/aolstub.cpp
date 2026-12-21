@@ -6,7 +6,7 @@
  * See the file "LICENSE" for information on usage and redistribution
  * of this file, and for a DISCLAIMER OF ALL WARRANTIES.
  *
- * Rcsid: @(#)$Id: aolstub.cpp,v 1.7 2007/08/10 22:46:45 rolf Exp $
+ * Rcsid: @(#)$Id$
  * ---------------------------------------------------------------------------
  */
 
@@ -88,7 +88,7 @@ Ns_ModuleInit(char *srv, char *mod)
 
 #endif /* NS_AOLSERVER */
 
-/* EOF $RCSfile: aolstub.cpp,v $ */
+/* EOF $RCSfile$ */
 
 /* Emacs Setup Variables */
 /* Local Variables:      */

@@ -1,4 +1,5 @@
 
-domDocument *  XML_SimpleParseDocument ( char *xml, int ignoreWhiteSpaces, 
-                                         char *baseURI, char *extResolver,
-                                         int *pos, char **errStr );
+domDocument *  XML_SimpleParseDocument ( char *xml, int ignoreWhiteSpaces,
+                                         int keepCDATA, int forest,
+                                         char *baseURI, Tcl_Obj *extResolver,
+                                         domLength *pos, char **errStr );

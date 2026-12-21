@@ -163,7 +163,7 @@ Database Class:	\\fB\\$3\\fR
 expat \- Creates an instance of an expat parser object
 .SH SYNOPSIS
 .nf
-\&\fBpackage require tdom\fP
+package require tdom
 
 \&\fBexpat\fP ?\fIparsername\fR? ?\fI-namespace\fR? ?\fIarg arg ..\fR
 
@@ -181,10 +181,12 @@ the associated structures in the document being parsed.  A start tag is an
 example of the kind of structures for which you may register a handler
 script.
 .PP
-The parsers do not validate the XML document. They do parse the internal DTD
-and, at request, external DTD and external entities, if you resolve the
-identifier of the external entities with the -externalentitycommand script (see
-there).
+The parsers always check for XML well-formedness of the input (and
+report error, if the input isn't well-formed). They parse the internal
+DTD and, at request, external DTD and external entities, if you
+resolve the identifier of the external entities with the
+-externalentitycommand script (see there). If you use the -validateCmd
+option (see there), the input is additionally validated.
 .PP
 Additionly, the Tcl extension code that implements this command provides an
 API for adding C level coded handlers. Up to now, there exists the parser
@@ -203,6 +205,20 @@ creating the parser with the \fBexpat\fR or \fBxml::parser\fR
 command. You can't enable (nor disable) namespace parsing with
 \&\fB<parserobj> configure ...\fR.
 .RE
+.IP "\fB-namespaceseparator  \fIchar\fP\fR"
+.RS
+.PP
+This option has only effect, if used together with
+the option \fI-namespace\fR. If given, this option
+determines the character inserted between namespace URI and
+the local name, while reporting an XML element name to a
+handler script. The default is the character ':'. The
+value must be a one-character string less or equal to
+\&\eu00FF, preferably a 7-bit ASCII character or the empty
+string. If the value is the empty string (as well, as if the
+value is \ex00) the namespace URI and the local name will be
+concatenated without any separator.
+.RE
 .IP "\fB-final  \fIboolean\fP\fR"
 .RS
 .PP
@@ -220,11 +236,55 @@ the data.
 If this option is set to "1" then documents which are not well-formed upon
 end of input will generate an error.
 .RE
+.IP "\fB-validateCmd  \fI<tdom schema cmd>\fP\fR"
+.RS
+.PP
+This option expects the name of a tDOM schema
+command. If this option is given, then the input is also
+validated. If the schema command hasn't set a reportcmd then
+the first validation error will stop further parsing (as a
+well-formedness error).
+.RE
 .IP "\fB-baseurl  \fIurl\fP\fR"
 .RS
 .PP
 Reports the base url of the document to the
 parser.
+.RE
+.IP "\fB-fastcall  \fIboolean\fP\fR"
+.RS
+.PP
+By default this option is 0 (off). If this option
+is on then any handler installed by the options
+\&\fI-elementstartcommand\fR, \fI-elementendcommand\fR and
+\&\fI-characterdatacommand\fR from this moment on is
+installed in a way that calling it has lesser overhead as
+usual. This option may be switched between callback hander
+(re-)installion as desired.
+.PP
+However this has some requirenments. The handler proc has
+to be defined before used as callback. If it is not then
+the callback is installed as ususal. And the handler proc
+must not be removed or re-defined as long as it is used as
+callback. If this is done the programm probably will crash
+but also may execute arbitrary code.
+.PP
+The callback handler installed while this option is on
+will not be traced by executing them.
+.RE
+.IP "\fB-keepTextStart  \fIboolean\fP\fR"
+.RS
+.PP
+By default this option is 0 (off). If this option
+is on then the position information of the start of a text
+or CDATA node is keeped over collecting the sometimes by
+expat delivered cdata pieces. With this option on the
+position information returned by the parser in a
+-characterdatacommand proc will be correct, otherwise not.
+Called in all other handler code the parser always return
+the correct position results, no matter what value this
+option have. It is off by default because it is rarely
+needed and saves a few cpu cyles this way.
 .RE
 .IP "\fB-elementstartcommand  \fIscript\fP\fR"
 .RS
@@ -297,10 +357,9 @@ Specifies a Tcl command to associate with character data in
 the document, ie. text. The actual command consists of this option followed by
 one argument: the text.
 .PP
-It is not guaranteed that character data will be passed to the application
-in a single call to this command. That is, the application should be prepared
-to receive multiple invocations of this callback with no intervening callbacks
-from other features.
+Other than with the C API of the expat parser it is guaranteed that
+character data will be passed to the application in a single call to
+this command.
 .PP
 Example:
 
@@ -693,17 +752,45 @@ default handler (with the -defaultcommand option) for every handler set of the
 parser all internal entities are silent lost for the handler sets without a
 default handler.
 .RE
-.IP "\fB-useForeignDTD  \fI<boolen>\fP\fR"
-If <boolen> is true and the document does not have an
+.IP "\fB-useForeignDTD  \fI<boolean>\fP\fR"
+If <boolean> is true and the document does not have an
 external subset, the parser will call the -externalentitycommand script with
 empty values for the systemId and publicID arguments. This option must be set,
 before the first piece of data is parsed. Setting this option, after the
 parsing has started has no effect. The default is not to use a foreign DTD. The
-default is restored, after reseting the parser. Pleace notice, that a
+default is restored, after resetting the parser. Pleace notice, that a
 -paramentityparsing value of "never" (which is the default) suppresses any call
 to the -externalentitycommand script. Pleace notice, that, if the document also
 doesn't have an internal subset, the -startdoctypedeclcommand and
 enddoctypedeclcommand scripts, if set, are not called.
+.IP "\fB-billionLaughsAttackProtectionMaximumAmplification  \fI<float>\fP\fR"
+.UR "https://en.wikipedia.org/wiki/Billion_laughs_attack"
+<URL: https://en.wikipedia.org/wiki/Billion_laughs_attack>
+.UE
+This option together with
+\&\fI-billionLaughsAttackProtectionActivationThreshold\fR
+gives control over the parser limits that protects
+against billion laugh attacks
+().
+This option expects a float >= 1.0 as argument. You
+should never need to use this option, because the
+default value (100.0) should work for any real data.
+If you ever need to increase this value for non-attack
+payload, please report.
+.IP "\fB-billionLaughsAttackProtectionActivationThreshold  \fI<long>\fP\fR"
+.UR "https://en.wikipedia.org/wiki/Billion_laughs_attack"
+<URL: https://en.wikipedia.org/wiki/Billion_laughs_attack>
+.UE
+This option together with
+\&\fI-billionLaughsAttackProtectionMaximumAmplification\fR
+gives control over the parser limits that protects
+against billion laugh attacks
+().
+This option expects a positiv integer as argument. You
+should never need to use this option, because the
+default value (8388608) should work for any real data.
+If you ever need to increase this value for non-attack
+payload, please report.
 .SH " COMMAND METHODS "
 .TP
 \&\fB\fBparser\fP \fBconfigure\fP \fIoption value ?option value?\fB
@@ -714,7 +801,7 @@ Sets configuration options for the parser. Every command
 option, except \fI-namespace\fR can be set or modified with this method.
 .RE
 .TP
-\&\fB\fBparser\fP \fBcget \fI?-handlerset name? option\fB\fP
+\&\fB\fBparser\fP \fBcget\fP \fI?-handlerset name? option\fB
 \&\fR
 .RS
 .PP
@@ -725,13 +812,32 @@ If the -handlerset option is used, the configuration for the
 named handler set is returned.
 .RE
 .TP
-\&\fB\fBparser\fP \fBfree\fP
+\&\fB\fBparser\fP \fBcurrentmarkup\fP
+\&\fR
+.RS
+.PP
+Returns the current markup as found in the XML, if
+called from within one of its markup event handler script
+(-elementstartcommand, -elementendcommand, -commentcommand
+and -processinginstructioncommand). Otherwise it return the
+empty string.
+.RE
+.TP
+\&\fB\fBparser\fP \fBdelete\fP
 \&\fR
 .RS
 .PP
 Deletes the parser and the parser command. A parser cannot
-be freed from within one of its handler callbacks (neither directly nor
+be deleted from within one of its handler callbacks (neither directly nor
 indirectly) and will raise a tcl error in this case.
+.RE
+.TP
+\&\fB\fBparser\fP \fBfree\fP
+\&\fR
+.RS
+.PP
+Another name to call the method \fIdelete\fR, see
+there.
 .RE
 .TP
 \&\fB\fBparser\fP \fBget\fP \fI-specifiedattributecount|-idattributeindex|-currentbytecount|-currentlinenumber|-currentcolumnnumber|-currentbyteindex\fB
@@ -759,24 +865,36 @@ attributes list passed to the elementstartcommand.
 .PP
 Return the number of bytes in the current event.
 Returns 0 if the event is in an internal entity.
+.PP
+If you use this option consider if you may need the
+parser option \fI-keepTextStart\fR.
 .RE
 .IP "\fB-currentlinenumber\fR"
 .RS
 .PP
 Returns the line number of the current parse
 location.
+.PP
+If you use this option consider if you may need the
+parser option \fI-keepTextStart\fR.
 .RE
 .IP "\fB-currentcolumnnumber\fR"
 .RS
 .PP
-Returns the column number of the current parse
-location.
+Returns the column number of the current
+parse location.
+.PP
+If you use this option consider if you may need the
+parser option \fI-keepTextStart\fR.
 .RE
 .IP "\fB-currentbyteindex\fR"
 .RS
 .PP
 Returns the byte index of the current parse
 location.
+.PP
+If you use this option consider if you may need the
+parser option \fI-keepTextStart\fR.
 .RE
 .PP
 Only one value may be requested at a time.
@@ -810,7 +928,7 @@ the parser to be used and will raise an error in this case.
 .RS
 .PP
 Reads the XML data directly out of the file with the
-filename \fIfilename\fR and parses that data. This is done with low level file
+filename \fIfilename\fR and parses that data. This is done with low-level file
 operations. The XML data must be in US-ASCII, ISO-8859-1, UTF-8 or UTF-16
 encoding. If applicable, this is the fastest way, to parse XML data. This
 method cannot be used from within a callback (neither directly nor indirectly)
@@ -822,7 +940,7 @@ of the parser to be used and will raise an error in this case.
 .RS
 .PP
 Resets the parser in preparation for parsing another
-document. A parser cannot be reseted from within one of its handler callbacks
+document. A parser cannot be reset from within one of its handler callbacks
 (neither directly nor indirectly) and will raise a tcl error in this
 cases.
 .RE
@@ -846,7 +964,10 @@ If a callback script returns a "continue" error code then
 processing of the current element, and its children, ceases for every handler
 script out of this Tcl handler set and processing continues with the next
 (sibling) element. This does not influence any other handler set.
+.PP
+If a callback script returns a "return" error
+code then parsing is canceled altogether, but no error is raised.
 .SH "SEE ALSO"
 expatapi, tdom
 .SH KEYWORDS
-SAX
+SAX, push, pushparser

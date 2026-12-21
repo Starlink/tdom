@@ -16,16 +16,17 @@
 #    xslt-7.*: tests related to the created result doc
 #    xslt-8.*: Additional xslt rec compliance tests (details not covered by
 #              by the external xslt compliance test suite).
+#    xslt-9.*: xslt transformations that are using scripted xpath functions
 #
-# Copyright (c) 2002 - 2005 Rolf Ade.
+# Copyright (c) 2002 - 2005, 2013 Rolf Ade.
 #
-# RCS: @(#) $Id: xslt.test,v 1.26 2007/08/23 16:34:19 rolf Exp $
+# RCS: @(#) $Id$
 
 source [file join [file dir [info script]] loadtdom.tcl]
 
-test xslt-1.1 {unicode chars outside of US-ASCII in var name} {need_i18n} {
+test xslt-1.1 {unicode chars outside of US-ASCII in var name} {
      set xml [dom parse {<root/>}]
-     set xslt [dom parse [tDOM::xmlReadFile [file join [pwd] [file dir [info script]] data/xslt_1.xsl]]]
+     set xslt [dom parse [tdom::xmlReadFile [file join [pwd] [file dir [info script]] data/xslt_1.xsl]]]
      set xmlroot [$xml documentElement]
      $xmlroot xslt $xslt resultDoc
      set resultroot [$resultDoc documentElement]
@@ -547,6 +548,116 @@ test xslt-2.20 {xslt top level parameter: use top level param to set a top level
     set result
 } {<out>the parameter value</out>}
 
+proc xslt-2.21-xsltmsgcmd {msg terminate} {
+    global result
+    if {$msg eq "3"} {
+        return -code break
+    }
+    append result $msg
+}
+
+test xslt-2.21 {xslt -xsltmessagecmd return code break} {
+    set result ""
+    set xml [dom parse {<doc><e/><e/><e/><e/></doc>}]
+    set xslt [dom parse {<xsl:stylesheet 
+        xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+        version="1.0">
+        <xsl:template match="e">
+          <xsl:message><xsl:value-of select="position()"/></xsl:message>
+        </xsl:template>
+        </xsl:stylesheet>}]
+    catch {$xml xslt -xsltmessagecmd xslt-2.21-xsltmsgcmd $xslt resultDoc} errMsg
+    append result $resultDoc $errMsg
+    $xml delete
+    $xslt delete
+    set result
+} {12}
+
+test xslt-2.22 {xslt -xsltmessagecmd return code break} {
+    set result ""
+    set xml [dom parse {<doc><e/><e/><e/><e/></doc>}]
+    set xslt [dom parse {<xsl:stylesheet 
+        xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+        version="1.0">
+        <xsl:template match="e">
+          <xsl:message><xsl:value-of select="position()"/></xsl:message>
+        </xsl:template>
+        </xsl:stylesheet>}]
+    set resultDoc "untouched"
+    catch {$xml xslt -ignoreUndeclaredParameters -xsltmessagecmd xslt-2.21-xsltmsgcmd $xslt resultDoc} errMsg
+    append result $resultDoc
+    $xml delete
+    $xslt delete
+    set result
+} {12}
+
+test xslt-2.23 {xslt outputVar} {
+    set result ""
+    set xml [dom parse {<doc/>}]
+    set xslt [dom parse {<xsl:stylesheet 
+        xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+        version="1.0">
+        <xsl:template match="/">
+        <resultDoc/>
+        </xsl:template>
+        </xsl:stylesheet>}]
+    set resultDoc "untouched"
+    catch {$xml xslt -foo $xslt resultDoc} errMsg
+    append result $resultDoc
+    $xml delete
+    $xslt delete
+    set result
+} {untouched}
+
+test xslt-2.24 {xslt outputVar} {
+    set xml [dom parse {<doc/>}]
+    set xslt [dom parse {<xsl:stylesheet 
+        xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+        version="1.0">
+        <xsl:template match="/">
+        <resultDoc/>
+        </xsl:template>
+        </xsl:stylesheet>}]
+    set result [catch {$xml xslt -foo $xslt }]
+    $xml delete
+    $xslt delete
+    set result
+} {1}
+
+test xslt-2.25 {xslt outputVar} {
+    set xml [dom parse {<doc/>}]
+    set xslt [dom parse {<xsl:stylesheet 
+        xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+        version="1.0">
+        <xsl:template match="/">
+        <xsl:message>Here</xsl:message>
+        <resultDoc/>
+        </xsl:template>
+        </xsl:stylesheet>}]
+    $xml xslt $xslt resultDoc
+    $xml delete
+    $xslt delete
+    set result [$resultDoc asXML -indent none]
+    $resultDoc delete
+    set result
+} {<resultDoc/>}
+
+test xslt-2.26 {xslt -maxApplyDepth option} {
+    set xml [dom parse {<e><e><e><e></e></e></e></e>}]
+    set xslt [dom parse {<xsl:stylesheet 
+        xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+        version="1.0">
+        <xsl:template match="e">
+        <xsl:text>e</xsl:text>
+        <xsl:apply-templates select="e"/>
+        </xsl:template>
+        </xsl:stylesheet>}]
+    catch {$xml xslt -maxApplyDepth 3 $xslt} errMsg
+    $xml delete
+    $xslt delete
+    set errMsg
+} "Maximum nested apply templates reached (potential infinite template recursion?)."
+
 test xslt-3.1 {xslt variable scope} {
     set xml [dom parse {<root/>}]
     set xslt [dom parse {<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">
@@ -1042,14 +1153,14 @@ test xslt-8.1 {current() not allowed in pattern} {
 } {The 'current' function is not allowed in Pattern. for '*[current() != 'notthis']' 
 
 Parsed symbols:
-     0 WCARDNAME        0    0.000     0  *
-     1 LBRACKET         0    0.000     1  
-     2 FUNCTION         0    0.000     8  current
-     3 LPAR             0    0.000     9  
-     4 RPAR             0    0.000    10  
-     5 NOTEQ            0    0.000    13  
-     6 LITERAL          0    0.000    23  notthis
-     7 RBRACKET         0    0.000    24  }
+     0 WCARDNAME        0 000000000     0  *
+     1 LBRACKET         0 000000000     1  
+     2 FUNCTION         0 000000000     8  current
+     3 LPAR             0 000000000     9  
+     4 RPAR             0 000000000    10  
+     5 NOTEQ            0 000000000    13  
+     6 LITERAL          0 000000000    23  notthis
+     7 RBRACKET         0 000000000    24  }
 
 set xslt-8.2.xml {<?xml version="1.0"?>
 <Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet" xmlns:html="http://www.w3.org/TR/REC-html40">
@@ -1147,13 +1258,160 @@ xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
     $xsltDoc delete
     set result
 } {1}
+
+test xslt-8.5 {Minimal xslt 1.0 stylesheet} {
+    set xmlDoc {<doc><child/></doc>}
+    set xsltDoc {<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0"/>}
+    dom parse -keepEmpties $xmlDoc xmldoc
+    dom parse -keepEmpties $xsltDoc xsltdoc
+    $xmldoc xslt $xsltdoc resultDoc
+    set result [$resultDoc asXML -indent none]
+    $xmldoc delete
+    $xsltdoc delete
+    $resultDoc delete
+    set result
+} {}
+
+test xslt-8.6 {Almost minimal xslt 1.0 stylesheet} {
+    set xmlDoc {<doc><child/></doc>}
+    set xsltDoc {<xsl:stylesheet 
+        xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">
+        <xsl:template match="/"/>
+        </xsl:stylesheet>}
+    dom parse -keepEmpties $xmlDoc xmldoc
+    dom parse -keepEmpties $xsltDoc xsltdoc
+    $xmldoc xslt $xsltdoc resultDoc
+    set result [$resultDoc asXML -indent none]
+    $xmldoc delete
+    $xsltdoc delete
+    $resultDoc delete
+    set result
+} {}
+
+test xslt-8.7 {Minimal xslt 1.0 stylesheet returns text content of doc by default} {
+    set xmlDoc {<doc><child>text</child></doc>}
+    set xsltDoc {<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0"/>}
+    dom parse -keepEmpties $xmlDoc xmldoc
+    dom parse -keepEmpties $xsltDoc xsltdoc
+    $xmldoc xslt $xsltdoc resultDoc
+    set result [$resultDoc asXML -indent none]
+    $xmldoc delete
+    $xsltdoc delete
+    $resultDoc delete
+    set result
+} {text}
+
+test xslt-8.8 {Almost minimal xslt 1.0 stylesheet} {
+    set xmlDoc {<doc><child>text</child></doc>}
+    set xsltDoc {<xsl:stylesheet 
+        xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">
+        <xsl:template match="/"/>
+        </xsl:stylesheet>}
+    dom parse -keepEmpties $xmlDoc xmldoc
+    dom parse -keepEmpties $xsltDoc xsltdoc
+    $xmldoc xslt $xsltdoc resultDoc
+    set result [$resultDoc asXML -indent none]
+    $xmldoc delete
+    $xsltdoc delete
+    $resultDoc delete
+    set result
+} {}
+
+test xslt-8.9 {format-number} {knownBug} {
+    set xmlDoc [dom parse <doc/>]
+    set xsltDoc [dom parse {<xsl:stylesheet
+        xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">
+        <xsl:template match="/">
+        <out><xsl:value-of select="format-number(1.0, '000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000')"/></out>
+        </xsl:template>
+        </xsl:stylesheet>}]
+    $xmlDoc xslt $xsltDoc resultDoc
+    set result [$resultDoc asXML -indent none]
+    $xmlDoc delete
+    $xsltDoc delete
+    $resultDoc delete
+    set result <out>001</out>
+} {<out>001</out>}
+
+test xslt-8.10 {Namespace axis} {
+    set xmlDoc {<n:doc xmlns:n="foo.bar">
+    <n:e>foo</n:e>
+    <n:e>bar</n:e>
+    <n:e>grill</n:e>
+</n:doc>}
+    set xsltDoc {<?xml version="1.0"?>
+<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="1.0">
+
+<xsl:output method="xml" encoding="UTF-8" indent="no" />
+
+<xsl:template match="/">
+  <out>
+    <xsl:text>&#10;</xsl:text>
+    <xsl:apply-templates select="*"/>
+    <xsl:text>&#10;</xsl:text>
+  </out>
+</xsl:template>
+
+<xsl:template match="*">
+  <xsl:for-each select="namespace::n">
+    <xsl:element name="{name(.)}"><xsl:value-of select="."/></xsl:element>
+  </xsl:for-each>
+</xsl:template>
+
+</xsl:stylesheet>
+}
+    dom parse -keepEmpties $xmlDoc xmldoc
+    dom parse -keepEmpties $xsltDoc xsltdoc
+    $xmldoc xslt $xsltdoc resultDoc
+    set result [$resultDoc asXML -indent none]
+    $xmldoc delete
+    $xsltdoc delete
+    $resultDoc delete
+    set result
+} {<out>
+<n>foo.bar</n>
+</out>}
     
+proc ::dom::xpathFunc::xslt-9.1 {ctxNode pos nodeListType nodeList args} {
+    if {[llength $ctxNode] != 2} {
+        error "::dom::xpathFunc::xslt-9.1: expected parent node / attribute \
+               name list as first argument."
+    }
+    return {string "bar"}
+}
+
+test xslt-9.1 {xslt using scripted xpath function} -setup {
+    set xml {<a><b start="foo"><c/></b></a>}
+    set xsl {<xsl:transform xmlns:xsl="http://www.w3.org/1999/XSL/Transform" 
+        version="1.0">
+  <xsl:template match="@* | node()">
+    <xsl:copy>
+      <xsl:apply-templates select="@* | node()"/>
+    </xsl:copy>
+  </xsl:template>         
+  <xsl:template match="@start">
+    <xsl:attribute name="start">
+      <xsl:value-of select="xslt-9.1(.)"/>
+    </xsl:attribute>
+  </xsl:template>
+</xsl:transform>}
+    set xsltDoc [dom parse -keepEmpties $xsl]
+    set xmlDoc [dom parse $xml]
+} -body {
+    $xmlDoc xslt $xsltDoc resultDoc
+    $resultDoc asXML -indent none
+} -cleanup {
+    $xsltDoc delete
+    $xmlDoc delete
+    $resultDoc delete
+} -result {<a><b start="bar"><c/></b></a>}
+
 # Below is code, which replaces the dom cmd with a version, which parses
 # the xml into a dom tree, then transformations this dom tree with the
 # xslt identity transformation and returns the result tree of that
 # transformation. This is used to test, that the result tree of an xslt
 # transformation could be used as any 'ordinary' tree created with
-# [dom parse]. It is here, because I didn't want to hold it seperated.
+# [dom parse]. It is here, because I didn't want to hold it separated.
 # It is commented out, because some of the tests in the sourced test files
 # need line/column or baseURI information, to work correctly, and this
 # information is not preserved by an xslt identity transformation and

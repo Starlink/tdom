@@ -2,10 +2,8 @@
 |   Copyright (C) 1999  Jochen C. Loewer (loewerj@hotmail.com)
 +-----------------------------------------------------------------------------
 |
-|   $Id: nodecmd.h,v 1.6 2005/01/07 15:09:40 rolf Exp $
-
 |   The contents of this file are subject to the Mozilla Public License
-|   Version 1.1 (the "License"); you may not use this file except in
+|   Version 2.0 (the "License"); you may not use this file except in
 |   compliance with the License. You may obtain a copy of the License at
 |   http://www.mozilla.org/MPL/
 |
@@ -32,9 +30,15 @@
 |
 \---------------------------------------------------------------------------*/
 
+
+/* append/insertbeforeFromScript related flags */
+#define FS_ATT_NO_NAMESPACED 1
+#define FS_NOT_EMPTY 2
+
+
 int nodecmd_createNodeCmd (Tcl_Interp    * interp,
                            int             objc,
-                           Tcl_Obj *CONST  objv[],
+                           Tcl_Obj *const  objv[],
                            int             checkName,
                            int             checkCharData);
 
@@ -46,6 +50,19 @@ int nodecmd_insertBeforeFromScript (Tcl_Interp *interp,
                                     domNode    *node,
                                     Tcl_Obj    *cmdObj,
                                     domNode    *refChild);
+
+int nodecmd_processAttributes (Tcl_Interp    *interp,
+                               domNode       *node,
+                               int            type,
+                               int            objc,
+                               Tcl_Obj *const objv[],
+                               Tcl_Obj      **cmdObj,
+                               int            flags);
+
+domNode * nodecmd_currentNode (Tcl_Interp *interp);
+
+void nodecmd_init (Tcl_Interp *interp);
+
 
 /* EOF $RCSfile $ */
 

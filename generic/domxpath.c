@@ -2,9 +2,6 @@
 |   Copyright (c) 1999-2001 Jochen Loewer (loewerj@hotmail.com)
 |-----------------------------------------------------------------------------
 |
-|   $Id: domxpath.c,v 1.96 2007/08/23 16:33:36 rolf Exp $
-|
-|
 |   A XPath implementation (lexer/parser/evaluator) for tDOM,
 |   the DOM implementation for Tcl.
 |   Based on November 16 1999 Recommendation of the W3C
@@ -12,7 +9,7 @@
 |
 |
 |   The contents of this file are subject to the Mozilla Public License
-|   Version 1.1 (the "License"); you may not use this file except in
+|   Version 2.0 (the "License"); you may not use this file except in
 |   compliance with the License. You may obtain a copy of the License at
 |   http://www.mozilla.org/MPL/
 |
@@ -48,7 +45,7 @@
 |                           function, made lexer utf-8 aware, node sets
 |                           could now include nodes of different types,
 |                           better IEEE 754 rules support, code
-|                           restructured, serveral optimizations and bug
+|                           restructured, several optimizations and bug
 |                           fixes.
 |
 |   written by Jochen Loewer
@@ -69,6 +66,7 @@
 #include <math.h>
 #include <limits.h>
 #include <ctype.h>
+#include <errno.h>
 #include <dom.h>
 #include <domxpath.h>
 #include <domxslt.h>
@@ -162,7 +160,7 @@ typedef enum {
     EOS
 } Token;
 
-static char *token2str[] = {
+static const char *token2str[] = {
     "LPAR", "RPAR", "LBRACKET", "RBRACKET", "DOT", "DOTDOT", "ATTRIBUTEPREFIX",
     "ATTRIBUTE", "COMMA", "COLONCOLON", "LITERAL", "NSPREFIX", "NSWC",
     "INTNUMBER", "REALNUMBER", "SLASH", "SLASHSLASH",
@@ -175,11 +173,11 @@ static char *token2str[] = {
 
 typedef struct {
 
-    Token  token;
-    char  *strvalue;
-    int    intvalue;
-    double realvalue;
-    int    pos;
+    Token      token;
+    char      *strvalue;
+    dom_minl   intvalue;
+    double     realvalue;
+    domLength  pos;
 
 } XPathToken;
 
@@ -190,11 +188,11 @@ typedef XPathToken *XPathTokens;
 |   Types for abstract syntax trees
 |
 \---------------------------------------------------------------------------*/
-static char *astType2str[] = {
+static const char *astType2str[] = {
     "Int", "Real", "Mult", "Div", "Mod", "UnaryMinus", "IsNSElement",
     "IsNode", "IsComment", "IsText", "IsPI", "IsSpecificPI", "IsElement",
     "IsFQElement", "GetVar", "GetFQVar", "Literal", "ExecFunction", "Pred",
-    "EvalSteps", "SelectRoot", "CombineSets", "Add", "Substract", "Less",
+    "EvalSteps", "SelectRoot", "CombineSets", "Add", "Subtract", "Less",
     "LessOrEq", "Greater", "GreaterOrEq", "Equal", "NotEqual", "And", "Or",
     "IsNSAttr", "IsAttr", "AxisAncestor", "AxisAncestorOrSelf",
     "AxisAttribute", "AxisChild",
@@ -209,6 +207,12 @@ static char *astType2str[] = {
     "ExecIdKey"
 };
 
+static const char *xpathResultTypes[] = {
+    "unknown", "empty", "bool", "number", "number", "string",
+    "xNodeSet", "number", "number", "number", "nodes", "attrnodes", "mixed",
+    NULL
+};
+
 /*----------------------------------------------------------------------------
 |   functionTag
 |
@@ -217,9 +221,9 @@ typedef enum {
 
     f_unknown = 1,
     f_boolean, f_ceiling, f_concat, f_contains, f_count, f_false, f_floor,
-    f_generateId, f_id, f_lang, f_last, f_localName, f_name, f_namespaceUri,
-    f_normalizeSpace, f_not, f_number, f_position, f_round, f_startsWith,
-    f_string, f_stringLength, f_substring, f_substringAfter,
+    f_generateId, f_id, f_lang, f_last, f_laststring, f_localName, f_name,
+    f_namespaceUri, f_normalizeSpace, f_not, f_number, f_position, f_round,
+    f_startsWith, f_string, f_stringLength, f_substring, f_substringAfter,
     f_substringBefore, f_sum, f_translate, f_true, f_unparsedEntityUri,
     f_fqfunction
 
@@ -236,7 +240,7 @@ DeclProduction(AbsoluteLocationPath);
 
 char *xpathFuncString (xpathResultSet  *rs );
 static int xpathEvalStep (ast step, domNode *ctxNode, domNode *exprContext,
-                          int position, xpathResultSet *nodeList,
+                          domLength position, xpathResultSet *nodeList,
                           xpathCBs *cbs, xpathResultSet *result,
                           int *docOrder, char **errMsg);
 
@@ -245,8 +249,18 @@ static int xpathEvalPredicate (ast steps, domNode *exprContext,
                                xpathResultSet *stepResult,
                                xpathCBs *cbs, int *docOrder, char **errMsg);
 
+
 /*----------------------------------------------------------------------------
-|   xpath result set functions
+|   xpathResultType2string
+|
+\---------------------------------------------------------------------------*/
+const char *
+xpathResultType2string ( xpathResultType type ) {
+    return xpathResultTypes[type];
+}
+    
+/*----------------------------------------------------------------------------
+|   XPath result set functions
 |
 \---------------------------------------------------------------------------*/
 
@@ -264,19 +278,52 @@ void xpathRSFree ( xpathResultSet *rs ) {
     rs->type = EmptyResult;
 }
 
+void
+xpathRSReset (
+    xpathResultSet *rs,
+    domNode *node
+    ) 
+{
+    if (rs->type == StringResult) FREE(rs->string);
+    if (node) {
+        if (!rs->nodes) {
+            rs->nodes     = (domNode**)MALLOC( INITIAL_SIZE*sizeof(domNode*));
+            rs->allocated = INITIAL_SIZE;
+        }
+        rs->nodes[0] = node;
+        rs->nr_nodes = 1;
+        rs->type = xNodeSetResult;
+    } else {
+        rs->nr_nodes = 0;
+        if (rs->nodes) rs->type = xNodeSetResult;
+        else rs->type = EmptyResult;
+    }
+}
+
 void rsPrint ( xpathResultSet *rs ) {
-    int i = 0,l;  char tmp[80];
+    domLength i = 0,l;
+    char tmp[80];
     switch (rs->type) {
         case EmptyResult:
              fprintf(stderr, "empty result \n");
              break;
 
         case BoolResult:
-             fprintf(stderr, "boolean result: %d \n", rs->intvalue);
+#if TCL_MAJOR_VERSION > 8
+            fprintf(stderr, "boolean result: %" TCL_SIZE_MODIFIER "d \n",
+#else
+            fprintf(stderr, "boolean result: %ld \n",
+#endif
+                     rs->intvalue);
              break;
 
         case IntResult:
-             fprintf(stderr, "int result: %d \n", rs->intvalue);
+#if TCL_MAJOR_VERSION > 8
+            fprintf(stderr, "boolean result: %" TCL_SIZE_MODIFIER "d \n",
+#else
+            fprintf(stderr, "boolean result: %ld \n",
+#endif
+                     rs->intvalue);
              break;
 
         case RealResult:
@@ -284,16 +331,16 @@ void rsPrint ( xpathResultSet *rs ) {
              break;
 
         case StringResult:
-             fprintf(stderr, "string result: -%*s-\n", rs->string_len,
-                                                       rs->string);
+             fprintf(stderr, "string result: -%80s-\n", rs->string);
              break;
 
         case xNodeSetResult:
-             if (!i) fprintf(stderr,"nodeSet result (len %d):\n",rs->nr_nodes);
+             if (!i) fprintf(stderr,"nodeSet result (len " domLengthConversion
+                             "):\n", rs->nr_nodes);
              for (i=0; i<rs->nr_nodes; i++) {
                  if (rs->nodes[i]->nodeType == ELEMENT_NODE) {
-                     fprintf(stderr, "%2d domNode%p %s ",
-                             i, rs->nodes[i], rs->nodes[i]->nodeName);
+                     fprintf(stderr, "%2" TCL_SIZE_MODIFIER "i domNode%p %s ",
+                             i, (void *)rs->nodes[i], rs->nodes[i]->nodeName);
                      if (rs->nodes[i]->firstChild &&
                          rs->nodes[i]->firstChild->nodeType == TEXT_NODE)
                      {
@@ -310,8 +357,8 @@ void rsPrint ( xpathResultSet *rs ) {
                      if (l > 60) l = 60;
                      memcpy(tmp, ((domTextNode*)rs->nodes[i])->nodeValue, l);
                      tmp[l] = '\0';
-                     fprintf(stderr, "%2d domNode%p text:'%s' \n",
-                             i, rs->nodes[i], tmp);
+                     fprintf(stderr, "%2" TCL_SIZE_MODIFIER "i domNode%p text:'%s' \n",
+                             i,  (void *)rs->nodes[i], tmp);
                  } else
                  if (rs->nodes[i]->nodeType == COMMENT_NODE) {
                      l = ((domTextNode*)rs->nodes[i])->valueLength;
@@ -320,13 +367,12 @@ void rsPrint ( xpathResultSet *rs ) {
                      memcpy(&tmp[4], ((domTextNode*)rs->nodes[i])->nodeValue, l);
                      memcpy(&tmp[4+l], "-->", 3);
                      tmp[7+l] = '\0';
-                     fprintf(stderr, "%2d domNode%p text:'%s' \n",
-                             i, rs->nodes[i], tmp);
+                     fprintf(stderr, "%2" TCL_SIZE_MODIFIER "i domNode%p text:'%s' \n",
+                             i,  (void *)rs->nodes[i], tmp);
                  } else
                  if (rs->nodes[i]->nodeType == ATTRIBUTE_NODE) {
-                     fprintf(stderr, "%2d Attr %s='%*s'\n", i,
+                     fprintf(stderr, "%2" TCL_SIZE_MODIFIER "i Attr %s='%80s'\n", i,
                              ((domAttrNode*)rs->nodes[i])->nodeName,
-                             ((domAttrNode*)rs->nodes[i])->valueLength,
                              ((domAttrNode*)rs->nodes[i])->nodeValue);
                  }
              }
@@ -342,9 +388,17 @@ void rsPrint ( xpathResultSet *rs ) {
     }
 }
 void rsSetReal ( xpathResultSet *rs, double d) {
-
     rs->type = RealResult;
     rs->realvalue = d;
+}
+void rsSetReal2 ( xpathResultSet *rs, double d) {
+    if (d <= (double)LONG_MIN || d >= (double)LONG_MAX || d != (long)d) {
+        rs->type = RealResult;
+        rs->realvalue = d;
+    } else {
+        rs->type = IntResult;
+        rs->intvalue = (long)d;
+    }
 }
 void rsSetNaN ( xpathResultSet *rs ) {
     rs->type = NaNResult;
@@ -355,22 +409,19 @@ void rsSetInf ( xpathResultSet *rs ) {
 void rsSetNInf ( xpathResultSet *rs ) {
     rs->type = NInfResult;
 }
-void rsSetInt ( xpathResultSet *rs, int i) {
-
+void rsSetLong ( xpathResultSet *rs, dom_minl i) {
     rs->type = IntResult;
     rs->intvalue = i;
 }
-void rsSetBool ( xpathResultSet *rs, int i) {
-
+void rsSetBool ( xpathResultSet *rs, dom_minl i) {
     rs->type = BoolResult;
     rs->intvalue = (i ? 1 : 0);
 }
 void rsSetString ( xpathResultSet *rs, const char *s) {
-
     rs->type = StringResult;
     if (s) {
         rs->string     = tdomstrdup(s);
-        rs->string_len = strlen(s);
+        rs->string_len = (domLength)strlen(s);
     } else {
         rs->string     = tdomstrdup("");
         rs->string_len = 0;
@@ -392,8 +443,7 @@ void rsAddNode ( xpathResultSet *rs, domNode *node) {
         rs->nodes[0]  = node;
 
     } else {
-        int insertIndex;
-        int i;
+        domLength insertIndex, i;
 
         if (rs->intvalue) {
             /* we must do a copy-on-write */
@@ -455,7 +505,7 @@ void rsAddNodeFast ( xpathResultSet *rs, domNode *node) {
 
 void rsCopy ( xpathResultSet *to, xpathResultSet *from ) {
 
-    int i;
+    domLength i;
 
     to->type       = from->type;
     to->intvalue   = from->intvalue;
@@ -535,7 +585,7 @@ static ast New2( astType type, ast a, ast b ) {
     return t;
 }
 
-static ast NewInt( int i ) {
+static ast NewInt( dom_minl i ) {
     ast t = NEWCONS;
 
     t->type      = Int;
@@ -610,7 +660,6 @@ static ast AddChildWithEvalSteps( ast m, ast child ) {
 static void freeAst (ast t)
 {
     ast tmp;
-
     while (t) {
         tmp = t->next;
         if (t->strvalue) FREE(t->strvalue);
@@ -628,7 +677,12 @@ void printAst (int depth, ast t)
         fprintf(stderr, "%s ", astType2str[t->type]);
         switch (t->type) {
 
-            case Int :        fprintf(stderr, "%d", t->intvalue);   break;
+            case Int :
+#if TCL_MAJOR_VERSION > 8
+                fprintf(stderr, "%" TCL_SIZE_MODIFIER "d", t->intvalue);   break;
+#else
+                fprintf(stderr, "%ld", t->intvalue);   break;
+#endif
             case Real:        fprintf(stderr, "%f", t->realvalue);  break;
             case IsElement:
             case IsFQElement:
@@ -675,9 +729,8 @@ static XPathTokens xpathLexer (
     char    **errMsg
 )
 {
-    int  l, allocated;
-    int  i, k, start, offset;
-    char delim, *ps, save, tmpErr[80];
+    domLength  l, allocated, i, k, start, offset;
+    char delim, *ps, save, tmpErr[80], *tailptr;
     const char *uri;
     XPathTokens tokens;
     int token = EOS;
@@ -894,6 +947,30 @@ static XPathTokens xpathLexer (
                        }
                        break;
 
+            case '%':  if (!varParseCB) {
+                           *errMsg = tdomstrdup ("Unexpected char '%'");
+                           return tokens;
+                       }
+                       ps = (varParseCB->parseVarCB) (
+                                varParseCB->parseVarClientData, &xpath[i],
+                                &offset, errMsg
+                              );
+                       if (ps) {
+                           token = WCARDNAME;
+                           tokens[l].strvalue = tdomstrdup (ps);
+                           /* We kind of misuse the (in case of
+                            * WCARDNAME token otherwise not used)
+                            * intvalue to mark this WCARDNAME token
+                            * to be meant as literal - this is to
+                            * distinguish between '*' as wildcard and
+                            * as literal element name. */
+                           tokens[l].intvalue = 1;
+                           i += offset - 1;
+                       } else {
+                           return tokens;
+                       }
+                       break;
+                
             case '.':  if (xpath[i+1] == '.') {
                            token = DOTDOT;
                            i++;
@@ -902,8 +979,9 @@ static XPathTokens xpathLexer (
                            token = DOT;
                            break;
                        }
-                       /* DOT followed by digit, ie a REAL.
-                          Handled by default. Fall throu */
+                       /* DOT followed by digit, i.e. a REAL.
+                          Handled by default. */
+                       /* fall through */
 
             default:   if ( isNCNameStart (&xpath[i])) {
                            ps = &(xpath[i]);
@@ -1066,8 +1144,9 @@ static XPathTokens xpathLexer (
                            if (xpath[i]=='.') {
                                if (token == REALNUMBER) {
                                    sprintf (tmpErr, "Unexpected character "
-                                            "'%c' at position %d", xpath[i],
-                                            i);
+                                            "'%c' at position %"
+                                            TCL_SIZE_MODIFIER "i",
+                                            xpath[i], i);
                                    *errMsg = tdomstrdup (tmpErr);
                                    return tokens;
                                }                                    
@@ -1079,13 +1158,27 @@ static XPathTokens xpathLexer (
                            save = xpath[i];
                            xpath[i] = '\0';
                            if (token == INTNUMBER) {
-                               tokens[l].intvalue = atoi(ps);
+                               errno = 0;
+                               tokens[l].intvalue = strtol(ps, NULL, 10);
+                               if (errno == ERANGE 
+                                   && ( tokens[l].intvalue == LONG_MAX 
+                                        || tokens[l].intvalue == LONG_MIN)) {
+                                   token = REALNUMBER;
+                               }
                            }
-                           tokens[l].realvalue = (double)atof(ps);
+                           tokens[l].realvalue = strtod(ps, &tailptr);
                            xpath[i--] = save;
+                           if (tokens[l].realvalue == 0.0 && tailptr == ps) {
+                               sprintf (tmpErr, "Number value too large "
+                                        "at position %" TCL_SIZE_MODIFIER
+                                        "i", i);
+                               *errMsg = tdomstrdup (tmpErr);
+                               return tokens;
+                           }
                        } else {
                            sprintf (tmpErr, "Unexpected character '%c' at "
-                                    "position %d", xpath[i], i);
+                                    "position %" TCL_SIZE_MODIFIER "i",
+                                    xpath[i], i);
                            *errMsg = tdomstrdup (tmpErr);
                            return tokens;
                        }
@@ -1155,6 +1248,7 @@ Production(NodeTest)
     } else {
         Consume(WCARDNAME);
         a = NewStr (IsElement, STRVAL);
+        a->intvalue = INTVAL;
     }
 EndProduction
 
@@ -1209,9 +1303,11 @@ getFunctionTag (char *funcName)
         break;
     case 'i':
         if (strcmp (funcName, "id")==0) return f_id;
+        break;
     case 'l':
         if (strcmp (funcName, "lang")==0) return f_lang;
         else if (strcmp (funcName, "last")==0) return f_last;
+        else if (strcmp (funcName, "laststring")==0) return f_laststring;
         else if (strcmp (funcName, "local-name")==0) return f_localName;
         break;
     case 'n':
@@ -1309,7 +1405,7 @@ Production(FilterExpr)
     while (LA==LBRACKET) {
         ast b;
         b = Recurse(Predicate);
-        if (!b) return NULL;
+        if (!b) return a;
         Append( a, New1WithEvalSteps( Pred, b));
     }
 EndProduction
@@ -1339,6 +1435,7 @@ Production(PathExpr)
             ast b;
             Consume(SLASHSLASH);
             b = Recurse(RelativeLocationPath);
+            if (!b) return a;
             if (b->type == AxisChild) {
                 b->type = AxisDescendant;
             } else {
@@ -1441,7 +1538,7 @@ Production(AdditiveExpr)
             a = New2( Add, a, Recurse(MultiplicativeExpr));
         } else {
             Consume(MINUS);
-            a = New2( Substract, a, Recurse(MultiplicativeExpr));
+            a = New2( Subtract, a, Recurse(MultiplicativeExpr));
         }
     }
 EndProduction
@@ -1576,9 +1673,9 @@ EndProduction
 |   Step  production
 |
 \----------------------------------------------------------------*/
-static int IsStepPredOptimizable (ast a) {
+static dom_minl IsStepPredOptimizable (ast a) {
     ast b;
-    int left;
+    dom_minl left;
     
     /* Must be called with a != NULL */
     DBG (
@@ -1594,6 +1691,7 @@ static int IsStepPredOptimizable (ast a) {
         if (b->type != ExecFunction 
             || b->intvalue != f_position) return 0;
         b = b->next;
+        if (!b) return 0;
         if (b->type != Int) return 0;
         if (a->type == Less) return b->intvalue;
         else                 return b->intvalue + 1;
@@ -1604,6 +1702,7 @@ static int IsStepPredOptimizable (ast a) {
         if (b->type != Int) return 0;
         left = b->intvalue;
         b = b->next;
+        if (!b) return 0;
         if (b->type != ExecFunction 
             || b->intvalue != f_position) return 0;
         if (a->type == Greater) return left;
@@ -1612,10 +1711,12 @@ static int IsStepPredOptimizable (ast a) {
         b = a->child;
         if (!b) return 0;
         if (b->type == Int
+            && b->next
             && b->next->type == ExecFunction
             && b->next->intvalue == f_position) return b->intvalue;
         if (b->type == ExecFunction
             && b->intvalue == f_position
+            && b->next
             && b->next->type == Int) return b->next->intvalue;
         return 0;
     default: return 0;
@@ -1644,7 +1745,7 @@ Production(Step)
         }
         while (LA==LBRACKET) {
             b = Recurse (Predicate);
-            if (!b) return NULL;
+            if (!b) return a;
             if (isFirst) {
                 a->intvalue = IsStepPredOptimizable (b);
                 DBG (fprintf (stderr, "step type %s, intvalue: %d\n", astType2str[a->type], a->intvalue);)
@@ -1672,6 +1773,7 @@ Production(RelativeLocationPath)
             ast b;
             Consume(SLASHSLASH);
             b = Recurse(Step);
+            if (!b) return a;
             if (b->type == AxisChild) {
                 b->type = AxisDescendant;
             } else {
@@ -1746,6 +1848,7 @@ static int usesPositionInformation ( ast a) {
         if (a->type == ExecFunction 
             && (a->intvalue == f_position
                 || a->intvalue == f_last
+                || a->intvalue == f_laststring
                 || a->intvalue == f_unknown)) {
             return 1;
         }
@@ -1758,7 +1861,7 @@ static int usesPositionInformation ( ast a) {
 }
 
 /* Must be called with a != NULL */
-static int checkStepPatternPredOptimizability ( ast a , int *max) {
+static int checkStepPatternPredOptimizability ( ast a , dom_minl *max) {
     ast b;
 
     switch (a->type) {
@@ -1798,6 +1901,7 @@ static int checkStepPatternPredOptimizability ( ast a , int *max) {
             if (b
                 && b->type == ExecFunction
                 && b->intvalue == f_position
+                && b->next
                 && b->next->type == Int) {
                 if (a->type == Less) *max = b->next->intvalue;
                 else *max = b->next->intvalue + 1;
@@ -1810,6 +1914,7 @@ static int checkStepPatternPredOptimizability ( ast a , int *max) {
             b = a->child;
             if (b
                 && b->type == Int 
+                && b->next
                 && b->next->type == ExecFunction
                 && b->next->intvalue == f_position) {
                 if (a->type == Greater) *max = b->intvalue;
@@ -1822,6 +1927,7 @@ static int checkStepPatternPredOptimizability ( ast a , int *max) {
             b = a->child;
             if (b
                 && b->type == Int
+                && b->next
                 && b->next->type == ExecFunction
                 && b->next->intvalue == f_position) {
                 *max = b->intvalue;
@@ -1830,6 +1936,7 @@ static int checkStepPatternPredOptimizability ( ast a , int *max) {
             if (b
                 && b->type == ExecFunction 
                 && b->intvalue == f_position
+                && b->next
                 && b->next->type == Int) {
                 *max = b->next->intvalue;
                 return 0;
@@ -1854,8 +1961,8 @@ static int checkStepPatternPredOptimizability ( ast a , int *max) {
 }
 
 /* Must be called with a != NULL */
-static int IsStepPatternPredOptimizable ( ast a, int *max ) {
-    int f;
+static long IsStepPatternPredOptimizable ( ast a, dom_minl *max ) {
+    long f;
 
     *max = 0;
     f = checkStepPatternPredOptimizability(a, max);
@@ -1911,10 +2018,11 @@ Production(StepPattern)
     }
     {
         ast b = NULL, c = NULL, aCopy = NULL;
-        int stepIsOptimizable = 1, isFirst = 1, max, savedmax;
+        int stepIsOptimizable = 1, isFirst = 1;
+        dom_minl max, savedmax = 0;
         while (LA==LBRACKET) {
             b = Recurse (Predicate);
-            if (!b) return NULL;
+            if (!b) return a;
             if (stepIsOptimizable) {
                 if (!IsStepPatternPredOptimizable(b, &max)) 
                     stepIsOptimizable = 0;
@@ -2136,27 +2244,12 @@ int xpathParsePostProcess (
     char        **errMsg
     )
 {
-    const char *uri;
-    
     DBG(
         fprintf(stderr, "xpathParsePostProcess start:\n");
         printAst (0, t);
         )
     while (t) {
         DBG(printAst (4, t);)
-        if (t->type == AxisNamespace) {
-            if (t->child->type == IsElement && t->child->strvalue[0] != '*') {
-                uri = domLookupPrefixWithMappings (exprContext, 
-                                                   t->child->strvalue, 
-                                                   prefixMappings);
-                if (!uri) {
-                    *errMsg = tdomstrdup ("Prefix doesn't resolve");
-                    return 0;
-                }
-                FREE (t->child->strvalue);
-                t->child->strvalue = tdomstrdup (uri);
-            }
-        }
         if (type != XPATH_EXPR) {
             if (type != XPATH_KEY_USE_EXPR) {
                 /* 12.4: "It is an error to use the current function in a
@@ -2226,7 +2319,8 @@ int xpathParse (
 )
 {
     XPathTokens tokens;
-    int  i, l, len, newlen, slen;
+    int  i, l;
+    size_t len, newlen, slen;
     int  useNamespaceAxis = 0;
     char tmp[200];
 
@@ -2240,7 +2334,7 @@ int xpathParse (
     }
     DDBG(
         for (i=0; tokens[i].token != EOS; i++) {
-            fprintf(stderr, "%3d %-12s %5d %8.3f %5d  %s\n",
+            fprintf(stderr, "%3d %-12s %5ld %8.3g %5ld  %s\n",
                             i,
                             token2str[tokens[i].token-LPAR],
                             tokens[i].intvalue,
@@ -2273,7 +2367,11 @@ int xpathParse (
         memmove(*errMsg + len+6+newlen, "' ", 3);
 
         for (i=0; tokens[i].token != EOS; i++) {
-            sprintf(tmp, "%s\n%3s%3d %-12s %5d %8.3f %5d  ",
+#if TCL_MAJOR_VERSION > 8
+            sprintf(tmp, "%s\n%3s%3d %-12s %5" TCL_SIZE_MODIFIER "d %09.3g %5" TCL_SIZE_MODIFIER "d  ",
+#else
+            sprintf(tmp, "%s\n%3s%3d %-12s %5ld %09.3g %5d  ",
+#endif
                          (i==0) ? "\n\nParsed symbols:" : "",
                          (i==l) ? "-->" : "   ",
                           i,
@@ -2330,8 +2428,12 @@ int xpathNodeTest (
         if (node->nodeType == ELEMENT_NODE) {
             if ((step->child->strvalue[0] == '*') &&
                 (step->child->strvalue[1] == '\0') &&
-                (node->ownerDocument->rootNode != node)) return 1;
-            if (node->namespace) return 0;
+                (node->ownerDocument->rootNode != node) &&
+                (step->child->intvalue == 0)) return 1;
+            if (node->namespace
+                && (node->ownerDocument->namespaces[node->namespace-1]->prefix[0] != '\0'
+                    || node->ownerDocument->namespaces[node->namespace-1]->uri[0] != '\0')
+                ) return 0;
             return (strcmp(node->nodeName, step->child->strvalue)==0);
         }
         return 0;
@@ -2387,10 +2489,11 @@ int xpathNodeTest (
         return (node->nodeType == PROCESSING_INSTRUCTION_NODE);
     } else
     if (step->child->type == IsSpecificPI) {
-        return (strncmp (((domProcessingInstructionNode*)node)->targetValue,
-                         step->child->strvalue,
-                         ((domProcessingInstructionNode*)node)->targetLength)
-            == 0);
+        return (node->nodeType == PROCESSING_INSTRUCTION_NODE
+                && strncmp (((domProcessingInstructionNode*)node)->targetValue,
+                            step->child->strvalue,
+                            ((domProcessingInstructionNode*)node)->targetLength)
+                    == 0);
     } else
     if (step->child->type == IsComment) {
         return (node->nodeType == COMMENT_NODE);
@@ -2408,7 +2511,7 @@ int xpathFuncBoolean (
 )
 {
     switch (rs->type) {
-        case BoolResult:         return ( rs->intvalue         );
+        case BoolResult:         return ( rs->intvalue ? 1 : 0 );
         case IntResult:          return ( rs->intvalue ? 1 : 0 );
         case RealResult:         return ((rs->realvalue != 0.0 ) && !IS_NAN (rs->realvalue));
         case StringResult:       return ( rs->string_len > 0   );
@@ -2420,39 +2523,68 @@ int xpathFuncBoolean (
     }
 }
 
-static int
-xpathIsNumber (
-    char *str
+static double xpathStringToNumber (
+    char *str,
+    int  *NaN
     )
 {
     int dotseen = 0;
-    
-    while (*str && IS_XML_WHITESPACE(*str)) str++;
-    if (!*str) return 0;
-    if (*str == '-') {
-        str++;
-        if (!*str) return 0;
-    } else if (*str == '.') {
+    double d;
+    char *pc, *tailptr;
+
+    /* 
+       Just to use strtod() isn't sufficient for a few reasons:
+       - strtod() accepts a leading - or +, but XPath allows only a
+         leading -
+       - strtod() accepts the string representation of a hexadecimal
+         number, but XPath does not
+       - strtod() accepts an optional exponent but XPath does not
+       - strtod() accepts leading whitespace including \f and \v, but
+         XPath doesn't allow this characters. Since this two
+         characters are not legal XML characters, they can not be part
+         of a DOM tree and therefore there isn't a problem with XPath
+         expressions on DOM trees or in XSLT. But on Tcl level it's
+         possible, to feed that characters literal into the XPath
+         engine.
+    */
+    *NaN = 0;
+    pc = str;
+    while (*pc && IS_XML_WHITESPACE(*pc)) pc++;
+    if (!*pc) goto returnNaN;
+    if (*pc == '-') {
+        pc++;
+        if (!*pc) goto returnNaN;
+    } else if (*pc == '.') {
         dotseen = 1;
-        str++;
-        if (!*str) return 0;
+        pc++;
+        if (!*pc) goto returnNaN;
     }
-    if (!isdigit((unsigned char)*str)) return 0;
-    while (*str) {
-        if (isdigit((unsigned char)*str)) {
-            str++;
+    if (!isdigit((unsigned char)*pc)) goto returnNaN;
+    while (*pc) {
+        if (isdigit((unsigned char)*pc)) {
+            pc++;
             continue;
         }
-        if (*str == '.' && !dotseen) {
+        if (*pc == '.' && !dotseen) {
             dotseen = 1;
-            str++;
+            pc++;
             continue;
         }
         break;
     }
-    while (*str && IS_XML_WHITESPACE(*str)) str++;
-    if (*str) return 0;
-    else return 1;
+    while (*pc && IS_XML_WHITESPACE(*pc)) pc++;
+    if (*pc) goto returnNaN;
+
+    /* If we are here str is a number string, as XPath expects it. Now
+       we just use strtod(), to get the number */
+    d = strtod (str, &tailptr);
+    if (d == 0.0 && tailptr == str) goto returnNaN;
+    else if (IS_NAN(d)) goto returnNaN;
+    return d;
+
+    returnNaN:
+    *NaN = 2;
+    return strtod ("nan", &tailptr);
 }
 
 /*----------------------------------------------------------------------------
@@ -2465,12 +2597,12 @@ double xpathFuncNumber (
 )
 {
     double d;
-    char   tmp[80], *pc, *tailptr;
+    char  *pc, *tailptr;
 
     *NaN = 0;
     switch (rs->type) {
         case BoolResult:   return (rs->intvalue? 1.0 : 0.0);
-        case IntResult:    return rs->intvalue;
+    case IntResult:        return (double)rs->intvalue;
         case RealResult:   
             if (IS_NAN(rs->realvalue)) *NaN = 2;
             else if (IS_INF(rs->realvalue)!=0) *NaN = IS_INF(rs->realvalue);
@@ -2503,68 +2635,12 @@ double xpathFuncNumber (
 #   endif
 #endif
         case StringResult:
-              if (!xpathIsNumber (rs->string)) {
-                  d = strtod ("nan", &tailptr);
-                  *NaN = 2;
-                  return d;
-              }
-              strncpy(tmp, rs->string, (rs->string_len<79) ? rs->string_len : 79);
-              tmp[(rs->string_len<79) ? rs->string_len : 79] = '\0';
-              d = strtod (tmp, &tailptr);
-              if (d == 0.0 && tailptr == tmp) {
-                  d = strtod ("nan", &tailptr);
-                  *NaN = 2;
-              } else
-              if (IS_NAN(d)) {
-                  *NaN = 2;
-              } else
-              if (tailptr) {
-                  while (*tailptr) {
-                      switch (*tailptr) {
-                      case ' ' :
-                      case '\n':
-                      case '\r':
-                      case '\t': tailptr++; continue;
-                      default: break; /*do nothing */
-                      }
-                      d = strtod ("nan", &tailptr);
-                      *NaN = 2;
-                      break;
-                  }
-              }
-              return d;
+            return xpathStringToNumber(rs->string, NaN);
         case xNodeSetResult:
-              pc = xpathFuncString(rs);
-              if (!xpathIsNumber (pc)) {
-                  d = strtod ("nan", &tailptr);
-                  *NaN = 2;
-                  FREE(pc);
-                  return d;
-              }
-              d = strtod (pc, &tailptr);
-              if (d == 0.0 && tailptr == pc) {
-                  d = strtod ("nan", &tailptr);
-                  *NaN = 2;
-              } else
-              if (IS_NAN(d)) {
-                  *NaN = 2;
-              } else
-              if (tailptr) {
-                  while (*tailptr) {
-                      switch (*tailptr) {
-                      case ' ' :
-                      case '\n':
-                      case '\r':
-                      case '\t': tailptr++; continue;
-                      default: break; /*do nothing */
-                      }
-                      d = strtod ("nan", &tailptr);
-                      *NaN = 2;
-                      break;
-                  }
-              }
-              FREE(pc);
-              return d;
+            pc = xpathFuncString(rs);
+            d = xpathStringToNumber(pc, NaN);
+            FREE(pc);
+            return d;
         default:
               DBG(fprintf(stderr, "funcNumber: default: 0.0\n");)
               d = strtod ("nan", &tailptr);
@@ -2578,13 +2654,14 @@ double xpathFuncNumber (
 |   xpathGetStringValue
 |
 \---------------------------------------------------------------------------*/
-char * xpathGetStringValueForElement (
-    domNode *node,
-    int     *len
+static char *
+xpathGetStringValueForElement (
+    domNode   *node,
+    domLength *len
 )
 {
     char        *pc, *t;
-    int          l;
+    domLength    l;
     domNode     *child;
 
     if (node->nodeType == ELEMENT_NODE) {
@@ -2616,12 +2693,12 @@ char * xpathGetStringValueForElement (
 }
 
 char * xpathGetStringValue (
-    domNode *node,
-    int     *len
+    domNode    *node,
+    domLength  *len
 )
 {
-    char         *pc, *t;
-    int          l;
+    char        *pc, *t;
+    domLength    l;
     domNode     *child;
     domAttrNode *attr;
 
@@ -2680,14 +2757,18 @@ char * xpathFuncString (
 )
 {
     char         tmp[80], *pc;
-    int          len;
+    domLength    len;
 
     switch (rs->type) {
         case BoolResult:
             if (rs->intvalue) return (tdomstrdup("true"));
                          else return (tdomstrdup("false"));
         case IntResult:
-            sprintf(tmp, "%d", rs->intvalue);
+#if TCL_MAJOR_VERSION > 8
+            sprintf(tmp, "%" TCL_SIZE_MODIFIER "d", rs->intvalue);
+#else
+            sprintf(tmp, "%ld", rs->intvalue);
+#endif
             return (tdomstrdup(tmp));
 
         case RealResult:
@@ -2696,9 +2777,9 @@ char * xpathFuncString (
                 if (IS_INF (rs->realvalue) == 1) return tdomstrdup ("Infinity");
                 else                             return tdomstrdup ("-Infinity");
             }
-            sprintf(tmp, "%f", rs->realvalue);
+            sprintf(tmp, "%g", rs->realvalue);
             /* strip trailing 0 and . */
-            len = strlen(tmp);
+            len = (domLength)strlen(tmp);
             for (; (len > 0) && (tmp[len-1] == '0'); len--) tmp[len-1] = '\0';
             if ((len > 0) && (tmp[len-1] == '.'))   tmp[len-1] = '\0';
             return (tdomstrdup(tmp));
@@ -2739,32 +2820,10 @@ char * xpathFuncStringForNode (
     domNode *node
 )
 {
-    int          len;
+    domLength len;
 
     return xpathGetStringValue (node, &len);
 }
-
-/*----------------------------------------------------------------------------
-|   xpathFuncNumberForNode
-|
-\---------------------------------------------------------------------------*/
-double xpathFuncNumberForNode (
-    domNode *node,
-    int      *NaN
-)
-{
-    char        *pc;
-    int          len, rc;
-    double       d;
-
-    *NaN = 0;
-    pc = xpathGetStringValue (node, &len);
-    rc = sscanf (pc,"%lf", &d);
-    if (rc != 1) *NaN = 2;
-    FREE(pc);
-    return d;
-}
-
 
 /*----------------------------------------------------------------------------
 |   xpathArity
@@ -2817,11 +2876,70 @@ static int xpathArityCheck (
 |   xpathRound
 |
 \---------------------------------------------------------------------------*/
-int xpathRound (double r) {
+domLength xpathRound (double r) {
     if (r < 0.0) {
-        return (int)floor (r + 0.5);
+        return (domLength)floor (r + 0.5);
     } else {
-        return (int)(r + 0.5);
+        return (domLength)(r + 0.5);
+    }
+}
+
+/*----------------------------------------------------------------------------
+|   idSplitAndAdd
+|
+\---------------------------------------------------------------------------*/
+static void
+idSplitAndAdd (
+    char           *idStr,
+    Tcl_HashTable  *ids,
+    xpathResultSet *result
+    ) 
+{
+    int            pwhite;
+    char          *pfrom, *pto;
+    Tcl_HashEntry *entryPtr;
+    domNode       *node;
+    
+    pwhite = 0;
+    pfrom = pto = idStr;
+    while (*pto) {
+        switch (*pto) {
+        case ' ' : case '\n': case '\r': case '\t':
+            if (pwhite) {
+                pto++;
+                continue;
+            }
+            *pto = '\0';
+            entryPtr = Tcl_FindHashEntry (ids, pfrom);
+            if (entryPtr) {
+                node = (domNode*) Tcl_GetHashValue (entryPtr);
+                /* Don't report nodes out of the fragment list */
+                if (node->parentNode != NULL ||
+                    (node == node->ownerDocument->documentElement)) {
+                    rsAddNode (result, node);
+                }
+            }
+            pwhite = 1;
+            pto++;
+            continue;
+        default:
+            if (pwhite) {
+                pfrom = pto;
+                pwhite = 0;
+            }
+            pto++;
+        }
+    }
+    if (!pwhite) {
+        entryPtr = Tcl_FindHashEntry (ids, pfrom);
+        if (entryPtr) {
+            node = (domNode*) Tcl_GetHashValue (entryPtr);
+            /* Don't report nodes out of the fragment list */
+            if (node->parentNode != NULL ||
+                (node == node->ownerDocument->documentElement)) {
+                rsAddNode (result, node);
+            }
+        }
     }
 }
 
@@ -2834,7 +2952,7 @@ xpathEvalFunction (
     ast                step,
     domNode           *ctxNode,
     domNode           *exprContext,
-    int                position,
+    domLength          position,
     xpathResultSet    *nodeList,
     xpathCBs          *cbs,
     xpathResultSet    *result,
@@ -2843,49 +2961,37 @@ xpathEvalFunction (
     )
 {
     xpathResultSet   leftResult, rightResult, replaceResult;
-    int              i, rc, pwhite, len,  NaN;
-    char            *replaceStr, *pfrom, *pto, tmp[80], tmp1[80];
+    int              rc, pwhite, NaN, attrcount, argc, savedDocOrder, found,
+                     utfCharLen, untilEnd, left = 0;
+    domLength        len, lenstr, fromlen, i, j, from;
+    char            *replaceStr, *pfrom, *pto, tmp[80], tmp1[80],
+                    *leftStr = NULL, *rightStr = NULL, utfBuf[TCL_UTF_MAX];
     domNode         *node;
     domAttrNode     *attr;
-    double           leftReal;
+    double           leftReal, dRight = 0.0;
     ast              nextStep;
-    int              argc, savedDocOrder, from;
     xpathResultSets *args;
     xpathResultSet  *arg;
+    Tcl_HashTable   *ids;
     Tcl_HashEntry   *entryPtr;
-    int              left = 0, useFastAdd;
-    double           dRight = 0.0;
-    char            *leftStr = NULL, *rightStr = NULL;
     const char      *str;
-    Tcl_DString      dStr;
-#if TclOnly8Bits
-    char            *fStr;
-#else
-    int              found, j;
-    int              lenstr, fromlen, utfCharLen;
-    char             utfBuf[TCL_UTF_MAX];
-    Tcl_DString      tstr, tfrom, tto, tresult;
+    Tcl_DString      dStr, tstr, tfrom, tto, tresult;
     Tcl_UniChar     *ufStr, *upfrom, unichar;
-#endif
-
-    if (result->type == EmptyResult) useFastAdd = 1;
-    else useFastAdd = 0;
-
 
     switch (step->intvalue) {
 
     case f_position:
         XPATH_ARITYCHECK(step,0,errMsg);
         if (*docOrder) {
-            rsSetInt (result, position+1);
+            rsSetLong (result, position+1);
         } else {
-            rsSetInt (result, nodeList->nr_nodes - position);
+            rsSetLong (result, nodeList->nr_nodes - position);
         }
         break;
 
     case f_last:
         XPATH_ARITYCHECK(step,0,errMsg);
-        rsSetInt (result, nodeList->nr_nodes);
+        rsSetLong (result, nodeList->nr_nodes);
         break;
 
     case f_number:
@@ -2937,8 +3043,8 @@ xpathEvalFunction (
             if      (step->intvalue == f_floor)   leftReal = floor(leftReal);
             else if (step->intvalue == f_ceiling) leftReal = ceil(leftReal);
             else                                  leftReal = 
-                                                      xpathRound(leftReal);
-            rsSetReal (result, leftReal);
+                                                      (double)xpathRound(leftReal);
+            rsSetReal2 (result, leftReal);
         }
         xpathRSFree( &leftResult );
         break;
@@ -2960,6 +3066,7 @@ xpathEvalFunction (
     case f_string:
     case f_normalizeSpace:
     case f_stringLength:
+    case f_laststring:
         xpathRSInit (&leftResult);
         if (step->child == NULL) {
             /*  no parameter, the context node is the nodeset to
@@ -2981,15 +3088,25 @@ xpathEvalFunction (
                 )
         }
 
-        leftStr = xpathFuncString (&leftResult );
+        if (step->intvalue == f_laststring) {
+            if (leftResult.type == xNodeSetResult) {
+                if (leftResult.nr_nodes == 0) {
+                    leftStr = tdomstrdup ("");
+                } else {
+                    leftStr = xpathGetStringValue (
+                        leftResult.nodes[leftResult.nr_nodes-1], &len);
+                }
+            } else {
+                leftStr = xpathFuncString (&leftResult );
+            }
+        } else {
+            leftStr = xpathFuncString (&leftResult );
+        }
         xpathRSFree( &leftResult );
         DBG(fprintf(stderr, "leftStr='%s'\n", leftStr);)
-        if      (step->intvalue == f_string)
+        if (step->intvalue == f_string)
             rsSetString (result, leftStr);
         else if (step->intvalue == f_stringLength) {
-#if TclOnly8Bits            
-            rsSetInt (result, strlen(leftStr));
-#else
             pto = leftStr;
             len = 0;
             while (*pto) {
@@ -2998,13 +3115,12 @@ xpathEvalFunction (
                 if (!i) {
                     FREE (leftStr);
                     *errMsg = tdomstrdup("Can only handle UTF-8 chars up "
-                                         "to 3 bytes length");
+                                         "to 4 bytes length");
                     return XPATH_I18N_ERR;
                 }
                 pto += i;
             }
-            rsSetInt (result, len);
-#endif
+            rsSetLong (result, len);
         }
         else {
             pwhite = 1;
@@ -3059,7 +3175,12 @@ xpathEvalFunction (
 
     case f_id:
         XPATH_ARITYCHECK(step,1,errMsg);
-        if (!ctxNode->ownerDocument->ids) {
+        if (ctxNode->nodeType == ATTRIBUTE_NODE) {
+            ids = ((domAttrNode*)ctxNode)->parentNode->ownerDocument->ids;
+        } else {
+            ids = ctxNode->ownerDocument->ids;
+        }
+        if (!ids) {
             break;
         }
         xpathRSInit (&leftResult);
@@ -3079,65 +3200,12 @@ xpathEvalFunction (
         if (leftResult.type == xNodeSetResult) {
             for (i=0; i < leftResult.nr_nodes; i++) {
                 leftStr = xpathFuncStringForNode (leftResult.nodes[i]);
-                entryPtr = Tcl_FindHashEntry (ctxNode->ownerDocument->ids,
-                                              leftStr);
-                if (entryPtr) {
-                    node = (domNode*) Tcl_GetHashValue (entryPtr);
-                    /* Don't report nodes out of the fragment list */
-                    if (node->parentNode != NULL ||
-                        (node == node->ownerDocument->documentElement)) {
-                        rsAddNode (result, node);
-                    }
-                }
+                idSplitAndAdd (leftStr, ids, result);
                 FREE(leftStr);
-                /*xpathRSFree (&newNodeList);*/
             }
         } else {
             leftStr = xpathFuncString (&leftResult);
-            from = 0;
-            pwhite = 0;
-            pfrom = pto = leftStr;
-            while (*pto) {
-                switch (*pto) {
-                case ' ' : case '\n': case '\r': case '\t':
-                    if (pwhite) {
-                        pto++;
-                        continue;
-                    }
-                    *pto = '\0';
-                    entryPtr = Tcl_FindHashEntry (ctxNode->ownerDocument->ids,
-                                                  pfrom);
-                    if (entryPtr) {
-                        node = (domNode*) Tcl_GetHashValue (entryPtr);
-                        /* Don't report nodes out of the fragment list */
-                        if (node->parentNode != NULL ||
-                            (node == node->ownerDocument->documentElement)) {
-                            rsAddNode (result, node);
-                        }
-                    }
-                    pwhite = 1;
-                    pto++;
-                    continue;
-                default:
-                    if (pwhite) {
-                        pfrom = pto;
-                        pwhite = 0;
-                    }
-                    pto++;
-                }
-            }
-            if (!pwhite) {
-                entryPtr = Tcl_FindHashEntry (ctxNode->ownerDocument->ids,
-                                              pfrom);
-                if (entryPtr) {
-                    node = (domNode*) Tcl_GetHashValue (entryPtr);
-                    /* Don't report nodes out of the fragment list */
-                    if (node->parentNode != NULL ||
-                        (node == node->ownerDocument->documentElement)) {
-                        rsAddNode (result, node);
-                    }
-                }
-            }
+            idSplitAndAdd (leftStr, ids, result);
             FREE(leftStr);
         }
         sortByDocOrder (result);
@@ -3155,7 +3223,7 @@ xpathEvalFunction (
         }
         if (leftResult.type != xNodeSetResult) {
             if (leftResult.type == EmptyResult) {
-                rsSetInt (result, 0);
+                rsSetLong (result, 0);
                 return XPATH_OK;
             } else {
                 xpathRSFree( &leftResult );
@@ -3195,7 +3263,11 @@ xpathEvalFunction (
         }
         leftStr = xpathFuncString (&leftResult);
         if (ctxNode->nodeType != ELEMENT_NODE) {
-            node = ctxNode->parentNode;
+            if (ctxNode->nodeType == ATTRIBUTE_NODE) {
+                node = ((domAttrNode*)ctxNode)->parentNode;
+            } else {
+                node = ctxNode->parentNode;
+            }
         } else {
             node = ctxNode;
         }
@@ -3298,7 +3370,7 @@ xpathEvalFunction (
             }
         } else {
             /* starts-with */
-            i = strlen(rightStr);
+            i = (domLength)strlen(rightStr);
             if(strncmp(leftStr, rightStr, i)==0) {
                 rsSetBool (result, 1);
             } else {
@@ -3334,7 +3406,7 @@ xpathEvalFunction (
             leftStr  = xpathFuncString( &leftResult  );
             pto = (char*)REALLOC(pto, 1+len+strlen(leftStr));
             memmove(pto + len, leftStr, strlen(leftStr));
-            len += strlen(leftStr);
+            len += (domLength)strlen(leftStr);
             *(pto + len) = '\0';
             xpathRSFree( &leftResult );
             FREE(leftStr);
@@ -3374,12 +3446,16 @@ xpathEvalFunction (
         }
 
         if (step->child->next->next) {
+            untilEnd = 0;
             xpathRSInit (&rightResult);
             savedDocOrder = *docOrder;
             rc = xpathEvalStep( step->child->next->next, ctxNode, exprContext,
                                 position, nodeList, cbs, &rightResult,
                                 docOrder, errMsg);
-            CHECK_RC;
+            if (rc) {
+                FREE (leftStr);
+                return rc;
+            }
             *docOrder = savedDocOrder;
 
             dRight = xpathFuncNumber (&rightResult, &NaN);
@@ -3387,7 +3463,7 @@ xpathEvalFunction (
             xpathRSFree (&rightResult);
             if (NaN) {
                 if (NaN == 1) {
-                    len = INT_MAX;
+                    untilEnd = 1;
                 } else {
                     FREE(leftStr);
                     rsSetString (result, "");
@@ -3406,50 +3482,29 @@ xpathEvalFunction (
             }
         } else {
             if (from < 0) from = 0;
-#if TclOnly8Bits
-            len = strlen(leftStr) - from;
-#else
-            len = INT_MAX;
-#endif
+            untilEnd = 1;
         }
 
-#if TclOnly8Bits
-        if (from >= (int) strlen(leftStr)) {
-            rsSetString (result, "");
-            FREE(leftStr);
-            return XPATH_OK;
-        } else {
-            if ( (len == INT_MAX) || ((from + len) > (int) strlen(leftStr)) ) {
-                len =  strlen(leftStr) - from;
-            }
-        }
-        DBG(fprintf(stderr, "substring leftStr='%s' from=%d len=%d \n",
-                    leftStr, from, len);
-            )
-
-            *(leftStr+from+len) = '\0';
-        rsSetString (result, (leftStr+from));
-#else 
         pfrom = leftStr;
         while (*pfrom && (from > 0)) {
             i = UTF8_CHAR_LEN (*pfrom);
             if (!i) {
                 FREE (leftStr);
                 *errMsg = tdomstrdup("Can only handle UTF-8 chars up "
-                                     "to 3 bytes length");
+                                     "to 4 bytes length");
                 return XPATH_I18N_ERR;
             }
             pfrom += i;
             from--;
         }
-        if (len < INT_MAX) {
+        if (!untilEnd) {
             pto = pfrom;
             while (*pto && (len > 0)) {
                 i = UTF8_CHAR_LEN (*pto);
                 if (!i) {
                     FREE (leftStr);
                     *errMsg = tdomstrdup("Can only handle UTF-8 chars up "
-                                         "to 3 bytes length");
+                                         "to 4 bytes length");
                     return XPATH_I18N_ERR;
                 }
                 pto += i;
@@ -3458,7 +3513,6 @@ xpathEvalFunction (
             *pto = '\0';
         }
         rsSetString (result, pfrom);
-#endif
         FREE(leftStr);
         break;
 
@@ -3486,24 +3540,6 @@ xpathEvalFunction (
         replaceStr = xpathFuncString( &replaceResult );
 
 
-#if TclOnly8Bits
-        len = strlen(replaceStr);
-        pfrom = pto = leftStr;
-        while (*pfrom) {
-            fStr = strchr(rightStr, *pfrom);
-            if (fStr == NULL) {
-                *pto++ = *pfrom;
-            } else {
-                i = (fStr - rightStr);
-                if (i < len) {
-                    *pto++ = *(replaceStr+i);
-                }
-            }
-            pfrom++;
-        }
-        *pto = '\0';
-        rsSetString (result, leftStr);
-#else
         Tcl_DStringInit (&tstr);
         Tcl_DStringInit (&tfrom);
         Tcl_DStringInit (&tto);
@@ -3531,11 +3567,11 @@ xpathEvalFunction (
             if (found) {
                 if (j < len) {
                     unichar = Tcl_UniCharAtIndex (replaceStr, j);
-                    utfCharLen = Tcl_UniCharToUtf (unichar, utfBuf);
+                    utfCharLen = (int)Tcl_UniCharToUtf (unichar, utfBuf);
                     Tcl_DStringAppend (&tresult, utfBuf, utfCharLen);
                 }
             } else {
-                utfCharLen = Tcl_UniCharToUtf (*upfrom, utfBuf);
+                utfCharLen = (int)Tcl_UniCharToUtf (*upfrom, utfBuf);
                 Tcl_DStringAppend (&tresult, utfBuf, utfCharLen);
             }
             upfrom++;
@@ -3545,7 +3581,6 @@ xpathEvalFunction (
         Tcl_DStringFree (&tfrom);
         Tcl_DStringFree (&tto);
         Tcl_DStringFree (&tresult);
-#endif
 
         xpathRSFree( &replaceResult );
         xpathRSFree( &rightResult   );
@@ -3563,7 +3598,7 @@ xpathEvalFunction (
             return rc;
         }
         if (leftResult.type == EmptyResult) {
-            rsSetInt (result, 0);
+            rsSetLong (result, 0);
             return XPATH_OK;
         }
         if (leftResult.type != xNodeSetResult) {
@@ -3571,7 +3606,7 @@ xpathEvalFunction (
             xpathRSFree( &leftResult );
             return XPATH_EVAL_ERR;
         }
-        rsSetInt (result, leftResult.nr_nodes);
+        rsSetLong (result, leftResult.nr_nodes);
         xpathRSFree (&leftResult);
         break;
 
@@ -3632,16 +3667,16 @@ xpathEvalFunction (
             }
             if (leftResult.nodes[0]->nodeType == ATTRIBUTE_NODE) {
                 node = ((domAttrNode*)leftResult.nodes[0])->parentNode;
-                i = 0;
+                attrcount = 0;
                 attr = node->firstAttr;
                 while (attr) {
                     if ((domNode*)attr == leftResult.nodes[0]) break;
                     attr = attr->nextSibling;
-                    i++;
+                    attrcount++;
                 }
-                sprintf(tmp,"id%p-%d", node, i);
+                sprintf(tmp,"id%p-%d", (void *)node, attrcount);
             } else {
-                sprintf(tmp,"id%p", leftResult.nodes[0]);
+                sprintf(tmp,"id%p", (void *)leftResult.nodes[0]);
             }
             rsSetString (result, tmp);
         } else
@@ -3756,7 +3791,7 @@ xpathEvalFunction (
             Tcl_DStringFree (&dStr);
             return XPATH_EVAL_ERR;
         }
-        /* fall throu */
+        /* fall through */
            
     default:
         if (cbs->funcCB == NULL) {
@@ -3829,7 +3864,7 @@ static int xpathEvalStep (
     ast                step,
     domNode           *ctxNode,
     domNode           *exprContext,
-    int                position,
+    domLength          position,
     xpathResultSet    *nodeList,
     xpathCBs          *cbs,
     xpathResultSet    *result,
@@ -3839,14 +3874,16 @@ static int xpathEvalStep (
 {
     xpathResultSet   leftResult, rightResult;
     xpathResultSet  *pleftResult, *prightResult, tResult;
-    int              i, j, k, rc, res, NaN, NaN1, switchResult, count = 0;
+    int              rc, res, NaN, NaN1, switchResult;
+    domLength        i, j, k, count = 0;
     domNode         *node, *child, *startingNode, *ancestor;
     domAttrNode     *attr;
     int              savedDocOrder, predLimit;
-    int              left = 0, right = 0, useFastAdd;
+    int              left = 0, right = 0, useFastAdd, wildcard = 0;
     double           dLeft = 0.0, dRight = 0.0, dTmp;
     char            *leftStr = NULL, *rightStr = NULL;
     astType          savedAstType;
+    domNS           *ns;
 
     if (result->type == EmptyResult) useFastAdd = 1;
     else useFastAdd = 0;
@@ -3868,7 +3905,7 @@ static int xpathEvalStep (
                     DBG(fprintf(stderr, 
                       "AxisChild: after node taking child '%s' domNode%p \n",
                                 child->nodeName, child);)
-                    rsAddNodeFast( result, child);
+                    checkRsAddNode( result, child);
                     count++;
                 }
                 child = child->nextSibling;
@@ -3881,7 +3918,7 @@ static int xpathEvalStep (
                     DBG(fprintf(stderr,
                       "AxisChild: after node taking child '%s' domNode%p \n",
                                 child->nodeName, child);)
-                    rsAddNodeFast( result, child);
+                    checkRsAddNode( result, child);
                 }
                 child = child->nextSibling;
             }
@@ -3892,9 +3929,6 @@ static int xpathEvalStep (
         break;
 
     case SlashSlash:
-        if (step->intvalue) predLimit = 1;
-        else predLimit = 0;
-        predLimit = 0;
         xpathRSInit (&tResult);
         node = ctxNode->firstChild;
         while (node) {
@@ -3908,27 +3942,8 @@ static int xpathEvalStep (
             }
             if (xpathNodeTest(node, step)) {
                 rsAddNodeFast( &tResult, node);
-                if (predLimit) {
-                    count++;
-                    if (count >= step->intvalue) break;
-                }
             }
             node = node->nextSibling;
-        }
-        if (node) {
-            node = node->nextSibling;
-            while (node) {
-                if (node->nodeType == ELEMENT_NODE) {
-                    rc = xpathEvalStep (step, node, exprContext, position,
-                                        nodeList, cbs, result, docOrder,
-                                        errMsg);
-                    if (rc) {
-                        xpathRSFree (&tResult);
-                        return rc;
-                    }
-                }
-                node = node->nextSibling;
-            }
         }
         rc = xpathEvalPredicate (step->next, exprContext, result, &tResult,
                                   cbs, docOrder, errMsg);
@@ -3966,8 +3981,9 @@ static int xpathEvalStep (
             CHECK_RC;
             break;
         }
-        /* whithout following Pred step, // is the same as 
-           AxisDescendantOrSelf, fall throu */
+        /* without following Pred step, // is the same as 
+           AxisDescendantOrSelf */
+        /* fall through */
 
     case AxisDescendantLit:
     case AxisDescendantOrSelfLit:
@@ -4034,12 +4050,12 @@ static int xpathEvalStep (
         *docOrder = 1;
         DBG(fprintf(stderr, "AxisSelf :: \n");)
         if (xpathNodeTest(ctxNode, step)) {
-            checkRsAddNode( result, ctxNode);
+            rsAddNode( result, ctxNode);
         }
         break;
 
     case GetContextNode:
-        checkRsAddNode( result, ctxNode);
+        rsAddNode( result, ctxNode);
         break;
 
     case AxisAttribute:
@@ -4054,7 +4070,7 @@ static int xpathEvalStep (
                 attr = ctxNode->firstAttr;
                 while (attr) {
                     if (!(attr->nodeFlags & IS_NS_NODE)) {
-                        rsAddNodeFast (result, (domNode *)attr);
+                        checkRsAddNode (result, (domNode *)attr);
                     }
                     attr = attr->nextSibling;
                 }
@@ -4064,7 +4080,7 @@ static int xpathEvalStep (
                     attr = attr->nextSibling;
                 while (attr) {
                     if (xpathNodeTest( (domNode*)attr, step)) {
-                        rsAddNodeFast (result, (domNode *)attr);
+                        checkRsAddNode (result, (domNode *)attr);
                     }
                     attr = attr->nextSibling;
                 }
@@ -4076,7 +4092,7 @@ static int xpathEvalStep (
                 attr = attr->nextSibling;
             while (attr) {
                 if (xpathNodeTest ( (domNode*)attr, step)) {
-                    rsAddNodeFast (result, (domNode *)attr);
+                    checkRsAddNode (result, (domNode *)attr);
                 }
                 attr = attr->nextSibling;
             }
@@ -4123,19 +4139,22 @@ static int xpathEvalStep (
         *docOrder = 0;
         xpathRSInit (&tResult);
         if (step->type == AxisAncestorOrSelf) {
-            if (xpathNodeTest(ctxNode, step))
+            if (xpathNodeTest(ctxNode, step)) {
                 rsAddNodeFast(&tResult, ctxNode);
+            }
         }
         if (ctxNode->nodeType == ATTRIBUTE_NODE) {
             ctxNode = ((domAttrNode *)ctxNode)->parentNode;
-            if (xpathNodeTest(ctxNode, step))
+            if (xpathNodeTest(ctxNode, step)) {
                 rsAddNodeFast(&tResult, ctxNode);
+            }
         }
         startingNode = ctxNode;
         while (ctxNode->parentNode) {
             ctxNode = ctxNode->parentNode;
-            if (xpathNodeTest(ctxNode, step))
+            if (xpathNodeTest(ctxNode, step)) {
                 rsAddNodeFast(&tResult, ctxNode);
+            }
         }
         if (startingNode != ctxNode->ownerDocument->rootNode) {
             if (xpathNodeTest (ctxNode->ownerDocument->rootNode, step)) {
@@ -4333,14 +4352,31 @@ static int xpathEvalStep (
             return XPATH_OK;
         }
         node = ctxNode;
-
+        ns = NULL;
+        /* The namespace axis is special because it resolves the
+         * prefix not in the expression context but in the context
+         * node, which may make a difference in case of xslt. */
+        if (step->child->type == IsElement) {
+            if (step->child->strvalue[0] != '*') {
+                ns = domLookupPrefix (node, step->child->strvalue);
+                if (!ns) {
+                    /* The prefix doesn't resolve, there is nothing to
+                     * select. */
+                    return XPATH_OK;
+                }
+            } else {
+                wildcard = 1;
+            }
+        }
+        if (!ns && !wildcard) return XPATH_OK;
         while (node) {
             attr = node->firstAttr;
+            /* fprintf (stderr, "AxisNamespace: step->child->strvalue %s\n", */
+            /*          step->child->strvalue); */
             while (attr && (attr->nodeFlags & IS_NS_NODE)) {
                 if (step->child->type == IsElement) {
-                    if ((step->child->strvalue[0] != '*')) {
-                        if (strcmp(attr->nodeValue, 
-                                   step->child->strvalue)!=0) {
+                    if (!wildcard) {
+                        if (strcmp(attr->nodeValue, ns->uri) != 0) {
                             attr = attr->nextSibling;
                             continue;
                         }
@@ -4348,12 +4384,15 @@ static int xpathEvalStep (
                 }
                 rc = 0;
                 for (i = 0; i < result->nr_nodes; i++) {
-                    if (strcmp (attr->nodeName, ((domAttrNode*)result->nodes[i])->nodeName)==0) {
+                    if (result->nodes[i]->nodeType != ATTRIBUTE_NODE)
+                        continue;
+                    if (strcmp (attr->nodeName,
+                                ((domAttrNode*)result->nodes[i])->nodeName)==0) {
                         rc = 1; break;
                     }
                 }
                 if (rc) {attr = attr->nextSibling; continue;}
-                rsAddNodeFast (result, (domNode *)attr);
+                checkRsAddNode (result, (domNode *)attr);
                 attr = attr->nextSibling;
             }
 
@@ -4390,7 +4429,7 @@ static int xpathEvalStep (
         break;
 
     case Int:
-        rsSetInt (result, step->intvalue);
+        rsSetLong (result, step->intvalue);
         break;
 
     case Real:
@@ -4398,7 +4437,7 @@ static int xpathEvalStep (
         break;
 
     case Add:
-    case Substract:
+    case Subtract:
     case Mult:
     case Div:
     case Mod:
@@ -4443,9 +4482,9 @@ static int xpathEvalStep (
                 rsSetNaN (result);
             } else {
                 switch (step->type) {
-                case Substract:
+                case Subtract:
                     NaN1 = -1 * NaN1;
-                    /* fall throu */   
+                    /* fall through */   
                 case Add:
                     if (NaN == NaN1) {
                         if (NaN == 1) rsSetInf (result);
@@ -4472,7 +4511,7 @@ static int xpathEvalStep (
                     break;
                 case Div:
                     if (NaN && NaN1)   rsSetNaN (result);
-                    else if (NaN1)     rsSetInt (result, 0);
+                    else if (NaN1)     rsSetLong (result, 0);
                     else {
                         if (dRight == 0.0) dTmp = NaN;
                         else dTmp = NaN * dRight;
@@ -4492,7 +4531,7 @@ static int xpathEvalStep (
         }
         switch (step->type) {
         case Add:       rsSetReal (result, dLeft + dRight); break;
-        case Substract: rsSetReal (result, dLeft - dRight); break;
+        case Subtract: rsSetReal (result, dLeft - dRight); break;
         case Mult:      rsSetReal (result, dLeft * dRight); break;
         case Div:
             if (dRight == 0.0) {
@@ -4510,10 +4549,17 @@ static int xpathEvalStep (
             }
             break;
         case Mod:
-            if (dRight == 0.0) {
+            if ((int)dRight == 0) {
                 rsSetNaN (result);
             } else {
-                rsSetInt  (result, ((int)dLeft) % ((int)dRight));
+                if (dRight < (double)LONG_MIN - 0.1
+                    || dRight > (double)LONG_MAX + 0.1
+                    || dLeft < (double)LONG_MIN - 0.1
+                    || dLeft > (double)LONG_MAX + 0.1) {
+                    rsSetNaN (result);
+                } else {
+                    rsSetLong  (result, ((long)dLeft) % ((long)dRight));
+                }
             }
             break;
         default:        break;
@@ -4617,7 +4663,7 @@ static int xpathEvalStep (
         )
 
         /*----------------------------------------------
-        |   short circuit evalution for AND/OR
+        |   short circuit evaluation for AND/OR
         \---------------------------------------------*/
         if (step->type == And) {
             left = xpathFuncBoolean(&leftResult);
@@ -4705,7 +4751,9 @@ static int xpathEvalStep (
                     break;
                 }
                 for (i=0; i < pleftResult->nr_nodes; i++) {
-                    dLeft = xpathFuncNumberForNode (pleftResult->nodes[i], &NaN);
+                    leftStr = xpathFuncStringForNode (pleftResult->nodes[i]);
+                    dLeft = xpathStringToNumber (leftStr, &NaN);
+                    FREE(leftStr);
                     if (NaN) continue;
                     if (step->type == Equal) res = (dLeft == dRight);
                     else                     res = (dLeft != dRight);
@@ -4729,6 +4777,11 @@ static int xpathEvalStep (
                 }
                 FREE(rightStr);
                 break;
+            default:
+                Tcl_Panic("Invalid xpathResultType %s in xpathEvalStep!",
+                          xpathResultType2string(prightResult->type));
+                break;
+                
             }
         } else
         if (leftResult.type == BoolResult || rightResult.type == BoolResult) {
@@ -4814,7 +4867,6 @@ static int xpathEvalStep (
              rsPrint(&rightResult);
         )
         res = 0;
-
         if (   leftResult.type == xNodeSetResult
             || rightResult.type == xNodeSetResult) {
             if (leftResult.type == xNodeSetResult) {
@@ -4826,6 +4878,7 @@ static int xpathEvalStep (
                 prightResult = &leftResult;
                 switchResult = 1;
             }
+
             switch (prightResult->type) {
             case EmptyResult:
                 res = 0;
@@ -4836,10 +4889,14 @@ static int xpathEvalStep (
                      rsPrint(prightResult);
                 )
                 for (i=0; i < pleftResult->nr_nodes; i++) {
-                    dLeft = xpathFuncNumberForNode (pleftResult->nodes[i], &NaN);
+                    leftStr = xpathFuncStringForNode (pleftResult->nodes[i]);
+                    dLeft = xpathStringToNumber (leftStr, &NaN);
+                    FREE(leftStr);
                     if (NaN) continue;
                     for (j=0; j < prightResult->nr_nodes; j++) {
-                        dRight = xpathFuncNumberForNode (prightResult->nodes[j], &NaN);
+                        rightStr = xpathFuncStringForNode (prightResult->nodes[j]);
+                        dRight = xpathStringToNumber (rightStr, &NaN);
+                        FREE(rightStr);
                         if (NaN)  continue;
                         if (switchResult) {
                             dTmp   = dLeft;
@@ -4857,7 +4914,7 @@ static int xpathEvalStep (
                 }
                 break;
             case BoolResult:
-                /* pleftResult is a non-emtpy nodeset, therefor: */
+                /* pleftResult is a nonempty nodeset, therefore: */
                 dLeft = 1.0;
                 dRight = xpathFuncNumber (prightResult, &NaN);
                 if (NaN) break;
@@ -4886,7 +4943,9 @@ static int xpathEvalStep (
 #endif
                 }
                 for (i=0; i < pleftResult->nr_nodes; i++) {
-                    dLeft = xpathFuncNumberForNode (pleftResult->nodes[i], &NaN);
+                    leftStr = xpathFuncStringForNode (pleftResult->nodes[i]);
+                    dLeft = xpathStringToNumber (leftStr, &NaN);
+                    FREE (leftStr);
                     if (NaN) continue;
                     if (switchResult) {
                         dTmp   = dLeft;
@@ -4900,6 +4959,10 @@ static int xpathEvalStep (
 
                     if (res) break;
                 }
+                break;
+            default:
+                Tcl_Panic("Invalid xpathResultType %s in xpathEvalStep!",
+                          xpathResultType2string(prightResult->type));
                 break;
             }
         } else {
@@ -4979,7 +5042,7 @@ static int xpathEvalStep (
                 break;
             case BoolResult:   rsSetBool(result, leftResult.intvalue);
                                break;
-            case IntResult:    rsSetInt(result, leftResult.intvalue);
+            case IntResult:    rsSetLong(result, leftResult.intvalue);
                                break;
             case RealResult:   rsSetReal(result, leftResult.realvalue);
                                break;
@@ -5022,7 +5085,8 @@ static int xpathEvalPredicate (
 )
 {
     xpathResultSet predResult, tmpResult;
-    int            i, rc, savedDocOrder, useFastAdd;
+    int            rc, savedDocOrder, useFastAdd;
+    domLength      i;
 
     if (result->nr_nodes == 0) useFastAdd = 1;
     else useFastAdd = 0;
@@ -5052,7 +5116,6 @@ static int xpathEvalPredicate (
             *docOrder = savedDocOrder;
             DBG( fprintf(stderr, "after eval for Predicate: \n"); )
             DBG( rsPrint( &predResult); )
-
             if (predResult.type == RealResult) {
                 predResult.type = IntResult;
                 predResult.intvalue = xpathRound(predResult.realvalue);
@@ -5102,7 +5165,7 @@ static int xpathEvalStepAndPredicates (
     xpathResultSet    *nodeList,
     domNode           *currentNode,
     domNode           *exprContext,
-    int                currentPos,
+    domLength          currentPos,
     int               *docOrder,
     xpathCBs          *cbs,
     xpathResultSet    *result,
@@ -5153,14 +5216,15 @@ int xpathEvalSteps (
     xpathResultSet    *nodeList,
     domNode           *currentNode,
     domNode           *exprContext,
-    int                currentPos,
+    domLength          currentPos,
     int               *docOrder,
     xpathCBs          *cbs,
     xpathResultSet    *result,
     char              **errMsg
 )
 {
-    int i, rc, first = 1;
+    int rc, first = 1;
+    domLength i;
     xpathResultSet savedContext;
 
     DBG (fprintf (stderr, "xpathEvalSteps start\n");)
@@ -5180,7 +5244,7 @@ int xpathEvalSteps (
             CHECK_RC;
             first = 0;
         } else {
-            DBG( fprintf(stderr, "doing location step nodeList->nr_nodes=%d \n",
+            DBG( fprintf(stderr, "doing location step nodeList->nr_nodes=%ld \n",
                                  nodeList->nr_nodes);
             )
             if (result->type != xNodeSetResult) {
@@ -5237,7 +5301,7 @@ int xpathEval (
     xpathResultSet nodeList;
     int            rc, hnew = 1, docOrder = 1;
     ast            t;
-    Tcl_HashEntry *h;
+    Tcl_HashEntry *h = NULL;
 
     *errMsg = NULL;
     if (cache) {
@@ -5246,7 +5310,12 @@ int xpathEval (
     if (hnew) {
         rc = xpathParse(xpath, exprContext, XPATH_EXPR, prefixMappings,
                         parseVarCB, &t, errMsg);
-        CHECK_RC;
+        if (rc) {
+            if (h != NULL) {
+                Tcl_DeleteHashEntry(h);
+            }
+            return rc;
+        }
         if (cache) {
             Tcl_SetHashValue(h, t);
         }
@@ -5270,6 +5339,69 @@ int xpathEval (
 
 } /* xpathEval */
 
+
+int
+xpathEvalAst (
+    ast             t,
+    xpathResultSet *nodeList,
+    domNode        *node,
+    xpathCBs       * cbs,
+    xpathResultSet *rs,
+    char          **errMsg
+    )
+{
+    int rc, first = 1, docOrder = 1;
+    domLength i;
+    xpathResultSet savedContext;
+    savedContext = *nodeList;
+
+    while (t) {
+        DBG (fprintf (stderr, "xpathEvalAst: eval step '%s'\n", 
+                      astType2str[t->type]);)
+        if (t->type == Pred) {
+            *errMsg = "Pred step not expected now!";
+            return XPATH_EVAL_ERR;
+        }
+        if (first) {
+            rc = xpathEvalStepAndPredicates (t, nodeList, node,
+                                             node, 0, &docOrder,
+                                             cbs, rs, errMsg);
+            CHECK_RC;
+            first = 0;
+        } else {
+            DBG( fprintf(stderr, "doing location step nodeList->nr_nodes=%ld \n",
+                                 nodeList->nr_nodes);
+            )
+            if (rs->type != xNodeSetResult) {
+                *nodeList = savedContext;
+                return 0;
+            }
+
+            *nodeList = *rs;
+            xpathRSReset (rs, NULL);
+            for (i=0; i < nodeList->nr_nodes; i++) {
+                rc = xpathEvalStepAndPredicates (t, nodeList,
+                                                 nodeList->nodes[i],
+                                                 node, i, &docOrder, NULL,
+                                                 rs, errMsg);
+                if (rc) {
+                    *nodeList = savedContext;
+                    return rc;
+                }
+            }
+        }
+        DBG( fprintf(stderr, "result after location step: \n"); )
+        DBG( rsPrint( result); )
+
+        t = t->next;
+        /* skip the already processed Predicate parts */
+        while (t && t->type == Pred) t = t->next;
+        docOrder = 1;
+    }
+    *nodeList = savedContext;
+    return 0;
+}
+
 /*----------------------------------------------------------------------------
 |   xpathMatches
 |
@@ -5284,7 +5416,8 @@ int xpathMatches (
 {
     xpathResultSet  stepResult, nodeList, newNodeList;
     ast             childSteps;
-    int             rc, i, j, currentPos = 0, nodeMatches, docOrder = 1;
+    int             rc, nodeMatches, docOrder = 1;
+    domLength       currentPos = 0, i, j;
     int             useFastAdd;
     const char     *localName = NULL, *nodeUri;
     domAttrNode    *attr;
@@ -5327,7 +5460,8 @@ int xpathMatches (
                         xpathRSFree (&nodeList); return 0;
                     }
                     if ((step->child->strvalue[0] != '*') ||
-                        (step->child->strvalue[1] != '\0'))
+                        (step->child->strvalue[1] != '\0') ||
+                        (step->child->intvalue != 0))
                     {
                         if (nodeToMatch->namespace) return 0;
                         if (strcmp(nodeToMatch->nodeName, step->child->strvalue)!=0) {
@@ -5361,6 +5495,7 @@ int xpathMatches (
                     break;
                 }
                 DBG(fprintf(stderr, "strange: AxisChild with no IsElement, IsFQElement or IsNSElement below!\n");)
+                xpathRSFree (&nodeList);
                 return 0;
 
             case IsElement:
@@ -5371,7 +5506,8 @@ int xpathMatches (
                     xpathRSFree (&nodeList); return 0;
                 }
                 if ((step->strvalue[0] != '*') ||
-                    (step->strvalue[1] != '\0'))
+                    (step->strvalue[1] != '\0') ||
+                    (step->intvalue != 0))
                 {
                     if (nodeToMatch->namespace) return 0;
                     if (strcmp(nodeToMatch->nodeName, step->strvalue)!=0) {
@@ -5575,7 +5711,7 @@ int xpathMatches (
 
             case Pred:
                 xpathRSInit (&stepResult);
-                DBG(fprintf(stderr, "Befor Pred inner EvalStep. currentPos = %d\n", currentPos);)
+                DBG(fprintf(stderr, "Before Pred inner EvalStep. currentPos = %d\n", currentPos);)
                 rc = xpathEvalStep (step->child, nodeToMatch, exprContext,
                                     currentPos, &nodeList, cbs, &stepResult,
                                     &docOrder, errMsg);
@@ -5609,7 +5745,7 @@ int xpathMatches (
                     xpathRSFree (&nodeList); return 0;
                 }
 
-                /* if the nr_nodes of nodeList is > 1 (ie. we filter a
+                /* if the nr_nodes of nodeList is > 1 (i.e. we filter a
                    FillNodeList step, not only a FillWithCurrentNode
                    step), build the resulting nodeList context after
                    this predicate */
@@ -5626,6 +5762,7 @@ int xpathMatches (
                                             &stepResult, &docOrder, errMsg);
                         if (rc) {
                             xpathRSFree (&stepResult);
+                            xpathRSFree (&newNodeList);
                             xpathRSFree (&nodeList);
                             return rc;
                         }
@@ -5727,7 +5864,7 @@ double xpathGetPrio (
 
     if (steps->next == NULL) {
         if (steps->type == IsElement) {
-            if (strcmp(steps->strvalue, "*")==0) {
+            if (strcmp(steps->strvalue, "*")==0 && steps->intvalue==0) {
                 return -0.5;
             } else {
                 return 0.0;
@@ -5753,11 +5890,13 @@ double xpathGetPrio (
                 return 0.0;
             }
         } else
+        if (steps->type == IsSpecificPI) {
+            return 0.0;
+        } else 
         if ( steps->type == IsNode
              || steps->type == IsText
              || steps->type == IsPI
              || steps->type == IsComment
-             || steps->type == IsSpecificPI
             ) {
             return -0.5;
         } else 
@@ -5778,22 +5917,23 @@ double xpathGetPrio (
 |
 \---------------------------------------------------------------------------*/
 static void nodeToXPath (
-    domNode  * node,
-    char    ** xpath,
-    int      * xpathLen,
-    int      * xpathAllocated
+    domNode   * node,
+    char     ** xpath,
+    domLength * xpathLen,
+    domLength * xpathAllocated,
+    int         legacy
 )
 {
-    domNode *parent, *child;
-    char    step[200], *nTest;
-    int     sameNodes, nodeIndex, len;
-
+    domNode  *parent, *child;
+    char      step[200], *nTest;
+    domLength len;
+    int       sameNodes, nodeIndex;
 
     parent = node->parentNode;
     if (parent == NULL) {
         parent = node->ownerDocument->rootNode;
     } else {
-        nodeToXPath (parent, xpath, xpathLen, xpathAllocated);
+        nodeToXPath (parent, xpath, xpathLen, xpathAllocated, legacy);
     }
 
     step[0] = '\0';
@@ -5803,18 +5943,36 @@ static void nodeToXPath (
         nodeIndex = 0;
         sameNodes = 0;
         child = parent->firstChild;
-        while (child) {
-            if (strcmp(child->nodeName, node->nodeName)==0) {
-                sameNodes++;
-                if (node == child) nodeIndex = sameNodes;
-                if ((nodeIndex != 0) && (sameNodes > 2)) break;
+        if (node->namespace && !legacy) {
+            while (child) {
+                if (child->nodeType == ELEMENT_NODE) {
+                    sameNodes++;
+                    if (node == child) {
+                        nodeIndex = sameNodes;
+                        if (sameNodes > 1) break;
+                    }
+                }
+                child = child->nextSibling;
             }
-            child = child->nextSibling;
-        }
-        if (sameNodes == 1) {
-            sprintf(step, "/%s", node->nodeName);
+            if (sameNodes == 1) {
+                sprintf(step, "/*");
+            } else {
+                sprintf(step, "/*[%d]", nodeIndex);
+            }
         } else {
-            sprintf(step, "/%s[%d]", node->nodeName, nodeIndex);
+            while (child) {
+                if (strcmp(child->nodeName, node->nodeName)==0) {
+                    sameNodes++;
+                    if (node == child) nodeIndex = sameNodes;
+                    if ((nodeIndex != 0) && (sameNodes > 2)) break;
+                }
+                child = child->nextSibling;
+            }
+            if (sameNodes == 1) {
+                sprintf(step, "/%s", node->nodeName);
+            } else {
+                sprintf(step, "/%s[%d]", node->nodeName, nodeIndex);
+            }
         }
         break;
 
@@ -5848,7 +6006,7 @@ static void nodeToXPath (
     default:
         break;
     }
-    len = strlen(step);
+    len = (domLength)strlen(step);
     if ( (len + *xpathLen) > *xpathAllocated ) {
         *xpathAllocated = *xpathAllocated * 2;
         *xpath = REALLOC(*xpath, *xpathAllocated + 1);
@@ -5864,18 +6022,19 @@ static void nodeToXPath (
 |
 \---------------------------------------------------------------------------*/
 char * xpathNodeToXPath (
-    domNode *node
+    domNode *node,
+    int      legacy
 )
 {
     char  * xpath;
-    int     xpathLen, xpathAllocated;
+    domLength xpathLen, xpathAllocated;
 
 
     xpathAllocated = 100;
     xpathLen       = 0;
     xpath          = MALLOC(xpathAllocated + 1);
 
-    nodeToXPath (node, &xpath, &xpathLen, &xpathAllocated);
+    nodeToXPath (node, &xpath, &xpathLen, &xpathAllocated, legacy);
 
     return xpath;
 

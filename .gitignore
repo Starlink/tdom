@@ -9,3 +9,5 @@ config.*
 configure.lineno
 pkgIndex.tcl
 tdomConfig.sh
+/tdom.tcl
+versionhash.h

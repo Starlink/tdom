@@ -1,4 +1,4 @@
-  <manpage id="tdomcmd" cat="cmd" title="tdom">
+<manpage id="tdomcmd" cat="cmd" title="tdom">
     <namesection>
       <name>tdom</name>
 
@@ -38,13 +38,6 @@ DOM tree.</p></desc>
         <command><cmd>tdom</cmd> <m>parserObj</m> <method>getdoc</method></command>
 
         <desc><p>Returns the DOM tree as domDoc (see there) object.</p></desc>
-      </commanddef>
-
-      <commanddef>
-        <command><cmd>tdom</cmd> <m>parserObj</m> <method>setResultEncoding</method></command>
-
-        <desc><p>See the method <samp>setResultEncoding</samp> of the
-<cmd>dom</cmd> command.</p></desc>
       </commanddef>
 
       <commanddef>

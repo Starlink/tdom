@@ -6,7 +6,7 @@
 #
 # Copyright (c) 1998-2000 Zveno Pty Ltd.
 #
-# $Id: doctype.test,v 1.5 2002/07/28 23:20:37 rolf Exp $
+# $Id$
 
 source [file join [file dir [info script]] loadtdom.tcl]
 

@@ -8,7 +8,7 @@
 |
 |
 |   The contents of this file are subject to the Mozilla Public License
-|   Version 1.1 (the "License"); you may not use this file except in
+|   Version 2.0 (the "License"); you may not use this file except in
 |   compliance with the License. You may obtain a copy of the License at
 |   http://www.mozilla.org/MPL/
 |
@@ -33,28 +33,9 @@
 |
 |   ------------------------------------------------------------------------
 |
-|   A parser for XML.
-|
-|   Copyright (C) 1998 D. Richard Hipp
-|
-|   This library is free software; you can redistribute it and/or
-|   modify it under the terms of the GNU Library General Public
-|   License as published by the Free Software Foundation; either
-|   version 2 of the License, or (at your option) any later version.
-|
-|   This library is distributed in the hope that it will be useful,
-|   but WITHOUT ANY WARRANTY; without even the implied warranty of
-|   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
-|   Library General Public License for more details.
-|
-|   You should have received a copy of the GNU Library General Public
-|   License along with this library; if not, write to the
-|   Free Software Foundation, Inc., 59 Temple Place - Suite 330,
-|   Boston, MA  02111-1307, USA.
-|
-|   Author contact information:
-|     drh@acm.org
-|     http://www.hwaci.com/drh/
+|   Partly based on a parser for XML (for TMML by R.Hipp 1998). 
+|   This source code is released into the public domain by the author.
+|   on 2002, December 17.
 |
 \---------------------------------------------------------------------------*/
 
@@ -79,18 +60,6 @@
 #else 
 # define RetError(m,p) *errStr=m; *pos=p; return TCL_ERROR;
 #endif
-#define SPACE(c)       ((c)==' ' || (c)=='\n' || (c)=='\t' || (c)=='\r')
-
-/*---------------------------------------------------------------------------
-|   type domActiveNS
-|
-\--------------------------------------------------------------------------*/
-typedef struct _domActiveNS {
-
-    int    depth;
-    domNS *namespace;
-
-} domActiveNS;
 
 /*----------------------------------------------------------------------------
 |   Begin Character Entity Translator
@@ -115,9 +84,9 @@ typedef struct _domActiveNS {
 \---------------------------------------------------------------------------*/
 typedef struct Er Er;
 struct Er {
-    char *zName;     /* The name of this entity reference.  ex:  "amp" */
-    char *zValue;    /* The value for this entity.          ex:  "&"   */
-    Er *pNext;       /* Next entity with the same hash on zName        */
+    const char *zName;     /* The name of this entity reference.  ex:  "amp" */
+    const char *zValue;    /* The value for this entity.          ex:  "&"   */
+    Er *pNext;             /* Next entity with the same hash on zName        */
 };
 
 
@@ -134,7 +103,7 @@ struct Er {
 |   The following flag is TRUE if entity reference hash table needs
 |   to be initialized.
 |
-|   Hash table is used read-only, therefore just one copy, protected with
+|   Hash table is used read-only, therefore, just one copy, protected with
 |   mutex when used in threading environments. The mutex is used only for
 |   initial setup of the table.
 |
@@ -192,11 +161,7 @@ static Er er_sequences[] = {
     { "gt",        ">",        0 },
     { "apos",      "'",        0 },
     { "quot",      "\"",       0 },
-#if TclOnly8Bits
-    { "nbsp",      "\240",     0 },
-#else
     { "nbsp",      "\xC2\xA0",    0 },
-#endif
 };
 
 
@@ -208,7 +173,7 @@ static Er er_sequences[] = {
 \---------------------------------------------------------------------------*/
 static void ErInit (void)
 {
-    size_t i;  /* For looping thru the list of entity references */
+    size_t i;  /* For looping through the list of entity references */
     int h;  /* The hash on a entity */
 
     for(i=0; i<sizeof(er_sequences)/sizeof(er_sequences[0]); i++){
@@ -236,14 +201,14 @@ static void ErInit (void)
 \---------------------------------------------------------------------------*/
 static int TranslateEntityRefs (
     char *z,
-    int  *newLen
+    domLength *newLen
 )
 {
-    int from;    /* Read characters from this position in z[] */
-    int to;      /* Write characters into this position in z[] */
-    int h;       /* A hash on the entity reference */
-    char *zVal;  /* The substituted value */
-    Er *p;       /* For looping down the entity reference collision chain */
+    domLength from;   /* Read characters from this position in z[] */
+    domLength to;     /* Write characters into this position in z[] */
+    int h;            /* A hash on the entity reference */
+    const char *zVal; /* The substituted value */
+    Er *p;            /* For looping down the entity reference collision chain */
     int value;
 
     from = to = 0;
@@ -263,7 +228,7 @@ static int TranslateEntityRefs (
 
     while (z[from]) {
         if (z[from]=='&') {
-            int i = from+1;
+            domLength i = from+1;
             int c;
 
             if (z[i] == '#') {
@@ -285,6 +250,7 @@ static int TranslateEntityRefs (
                             value += c-'a' + 10;
                         } else {
                             /* error */
+                            *newLen = i;
                             return 0;
                         }
                         i++;
@@ -296,19 +262,18 @@ static int TranslateEntityRefs (
                             value += c-'0';
                         } else {
                             /* error */
+                            *newLen = i;
                             return 0;
                         }
                         i++;
                     }
                 }
                 if (!z[i] || (z[i]!=';')) {
-                    return 0;
                     /* error */
+                    *newLen = i;
+                    return 0;
                 }
                 from = i+1;
-#if TclOnly8Bits
-                z[to++] = value;
-#else 
                 if (value < 0x80) {
                     z[to++] = value;
                 } else if (value <= 0x7FF) {
@@ -320,14 +285,15 @@ static int TranslateEntityRefs (
                     z[to++] = (char) ((value | 0x80) & 0xBF);
                 } else {
                     /* error */
+                    *newLen = i;
                     return 0;
                 }
-#endif
             } else {
                 while (z[i] && isalpha((unsigned char)z[i])) {
                    i++;
                 }
                 if (!z[i] || (z[i]!=';')) {
+                    *newLen = i;
                     return 0;
                 }
                 c = z[i];
@@ -346,7 +312,8 @@ static int TranslateEntityRefs (
                     from = i;
                     if (c==';') from++;
                 } else {
-                    z[to++] = z[from++];
+                    *newLen = i;
+                    return 0;
                 }
             }
         } else {
@@ -361,37 +328,6 @@ static int TranslateEntityRefs (
 |   End Of Character Entity Translator
 \---------------------------------------------------------------------------*/
 
-
-/*---------------------------------------------------------------------------
-|   domIsNamespaceInScope
-|
-\--------------------------------------------------------------------------*/
-static int
-domIsNamespaceInScope (
-    domActiveNS *NSstack,
-    int          NSstackPos,
-    const char  *prefix,
-    const char  *namespaceURI
-)
-{
-    int    i;
-
-    for (i = NSstackPos; i >= 0; i--) {
-        if (NSstack[i].namespace->prefix[0] &&
-            (strcmp(NSstack[i].namespace->prefix, prefix)==0)) {
-            if (strcmp(NSstack[i].namespace->uri, namespaceURI)==0) {
-                /* OK, exactly the same namespace declaration is in scope */
-                return 1;
-            } else {
-                /* This prefix is currently assigned to another uri,
-                   we need a new NS declaration, to override this one */
-                return 0;
-            }
-        }
-    }
-    return 0;
-}
-
 /*----------------------------------------------------------------------------
 |   XML_SimpleParse (non recursive)
 |
@@ -402,19 +338,22 @@ domIsNamespaceInScope (
 static int
 XML_SimpleParse (
     char        *xml,   /* XML string  */
-    int         *pos,   /* Index of next unparsed character in xml */
+    domLength   *pos,   /* Index of next unparsed character in xml */
     domDocument *doc,
-    domNode     *parent_nodeOld,
+    domNode     *parent,
     int          ignoreWhiteSpaces,
+    int          keepCDATA,
+    int          forest,
     char       **errStr
 ) {
     register int   c;          /* Next character of the input file */
     register char *pn;
     register char *x, *start, *piSep;
-    int            saved;
+    char           savedChar;
+    domLength      saved;
     int            hasContent;
     domNode       *node;
-    domNode       *parent_node = NULL;
+    domNode       *parent_node = parent;
     domTextNode   *tnode;
     domAttrNode   *attrnode, *lastAttr, *attrList;
     int            ampersandSeen = 0;
@@ -460,34 +399,55 @@ XML_SimpleParse (
                 x++;
             }
             if (!(only_whites && ignoreWhiteSpaces) && parent_node) {
-                /*--------------------------------------------------------
-                |   allocate new TEXT node
-                 \-------------------------------------------------------*/
-                tnode = (domTextNode*) domAlloc(sizeof(domTextNode));
-                memset(tnode, 0, sizeof(domTextNode));
-                tnode->nodeType    = TEXT_NODE;
-                tnode->nodeFlags   = 0;
-                tnode->namespace   = 0;
-                tnode->ownerDocument = doc;
-                tnode->nodeNumber  = NODE_NO(doc);
-                tnode->valueLength = (x - start);
-                tnode->nodeValue   = (char*)MALLOC((x - start)+1);
-                memmove(tnode->nodeValue, start, (x - start));
-                *(tnode->nodeValue + (x - start)) = 0;
-                if (ampersandSeen) {
-                    if (!TranslateEntityRefs(tnode->nodeValue, 
-                                             &(tnode->valueLength) )) {
-                        RetError("Entity parsing error", (x - xml));
+                if (parent_node->lastChild
+                    && parent_node->lastChild->nodeType == TEXT_NODE) {
+                    /* normalize text node, i.e. there are no adjacent
+                     * text nodes */
+                    tnode = (domTextNode*)parent_node->lastChild;
+                    tnode->nodeValue = REALLOC(tnode->nodeValue,
+                                               tnode->valueLength + x - start + 1);
+                    memmove(tnode->nodeValue + tnode->valueLength,
+                            start, x - start);
+                    saved = tnode->valueLength;
+                    tnode->valueLength += (domLength)(x - start);
+                    *(tnode->nodeValue + tnode->valueLength) = 0;
+                    if (ampersandSeen) {
+                        if (!TranslateEntityRefs(tnode->nodeValue + saved, 
+                                                 &(tnode->valueLength) )) {
+                            RetError("Entity parsing error",
+                                     (domLength)(start - xml + tnode->valueLength));
+                        }
+                        tnode->valueLength += saved;
                     }
-                }
-                tnode->parentNode = parent_node;
-                if (parent_node->firstChild)  {
-                    parent_node->lastChild->nextSibling = (domNode*)tnode;
-                    tnode->previousSibling = parent_node->lastChild;
-                    parent_node->lastChild = (domNode*)tnode;
                 } else {
-                    parent_node->firstChild = parent_node->lastChild = 
-                        (domNode*)tnode;
+                    /*--------------------------------------------------------
+                      |   allocate new TEXT node
+                      \-------------------------------------------------------*/
+                    tnode = (domTextNode*) domAlloc(sizeof(domTextNode));
+                    memset(tnode, 0, sizeof(domTextNode));
+                    tnode->nodeType    = TEXT_NODE;
+                    tnode->ownerDocument = doc;
+                    tnode->nodeNumber  = NODE_NO(doc);
+                    tnode->valueLength = (domLength)(x - start);
+                    tnode->nodeValue   = (char*)MALLOC((x - start)+1);
+                    memmove(tnode->nodeValue, start, (x - start));
+                    *(tnode->nodeValue + (x - start)) = 0;
+                    tnode->parentNode = parent_node;
+                    if (parent_node->lastChild)  {
+                        parent_node->lastChild->nextSibling = (domNode*)tnode;
+                        tnode->previousSibling = parent_node->lastChild;
+                        parent_node->lastChild = (domNode*)tnode;
+                    } else {
+                        parent_node->firstChild = parent_node->lastChild = 
+                            (domNode*)tnode;
+                    }
+                    if (ampersandSeen) {
+                        if (!TranslateEntityRefs(tnode->nodeValue, 
+                                                 &(tnode->valueLength) )) {
+                            RetError("Entity parsing error",
+                                     (domLength)(start - xml + tnode->valueLength));
+                        }
+                    }
                 }
             }
 
@@ -497,7 +457,7 @@ XML_SimpleParse (
             \-----------------------------------------------------------*/
             node = parent_node;
             if (!parent_node) {
-                RetError("Syntax error",(x - xml));
+                RetError("Syntax error", (domLength)(x - xml));
             }
             parent_node = node->parentNode;
             pn = (char*)node->nodeName;
@@ -505,7 +465,7 @@ XML_SimpleParse (
             x += 2;
             while (*x == *pn) { x++; pn++; }
             if ( *pn || (*x!='>' && !SPACE(*x) ) ) {
-                RetError("Unterminated element",(x - xml));
+                RetError("Unterminated element", (domLength)(x - xml));
             }
             while (SPACE(*x)) {
                 x++;
@@ -513,7 +473,7 @@ XML_SimpleParse (
             if (*x=='>') {
                 x++;
             } else {
-                RetError("Missing \">\"",(x - xml)-1);
+                RetError("Missing \">\"",((domLength)(x - xml))-1);
             }
 #ifdef TDOM_NS 
             depth--;
@@ -553,12 +513,10 @@ XML_SimpleParse (
                         tnode = (domTextNode*) domAlloc(sizeof(domTextNode));
                         memset(tnode, 0, sizeof(domTextNode));
                         tnode->nodeType      = COMMENT_NODE;
-                        tnode->nodeFlags     = 0;
-                        tnode->namespace     = 0;
                         tnode->ownerDocument = doc;
                         tnode->nodeNumber    = NODE_NO(doc);
                         tnode->parentNode    = parent_node;
-                        tnode->valueLength   = x - start - 4;
+                        tnode->valueLength   = (domLength)(x - start - 4);
                         tnode->nodeValue     = (char*)MALLOC(tnode->valueLength+1);
                         memmove(tnode->nodeValue, start+4, tnode->valueLength);
                         *(tnode->nodeValue + tnode->valueLength) = 0;
@@ -583,7 +541,7 @@ XML_SimpleParse (
                         }
                         x += 3;
                     } else {
-                        RetError("Unterminated comment",(start-xml));
+                        RetError("Unterminated comment",(domLength)(start-xml));
                     }
                     continue;
 
@@ -609,7 +567,8 @@ XML_SimpleParse (
                     if (*x) {
                         x++;
                     } else {
-                        RetError("Unterminated DOCTYPE definition",(start-xml));
+                        RetError("Unterminated DOCTYPE definition",
+                                 (domLength)(start-xml));
                     }
                     continue;
 
@@ -621,42 +580,71 @@ XML_SimpleParse (
                     \-------------------------------------------------------*/
                     x += 8;
                     start = x;
-                    while ( (*x!=0) &&
+                    only_whites = 1;
+                    while ( ((c=*x)!=0) &&
                             ((*x!=']') || (x[1]!=']') || (x[2]!='>'))) {
+                        if (only_whites &&
+                            (c != ' ')  &&
+                            (c != '\t') &&
+                            (c != '\n') &&
+                            (c != '\r') ) {
+                            only_whites = 0;
+                        }
                         x++;
                     }
                     if (*x) {
-                        if (parent_node && (x - start)) {
-                            /*----------------------------------------------------
-                            |   allocate new TEXT node for CDATA section data
-                            \---------------------------------------------------*/
-                            tnode = (domTextNode*) domAlloc(sizeof(domTextNode));
-                            memset(tnode, 0, sizeof(domTextNode));
-                            tnode->nodeType      = TEXT_NODE;
-                            tnode->nodeFlags     = 0;
-                            tnode->namespace     = 0;
-                            tnode->ownerDocument = doc;
-                            tnode->nodeNumber    = NODE_NO(doc);
-                            tnode->parentNode    = parent_node;
-                            tnode->valueLength   = (x - start);
-                            tnode->nodeValue     = (char*)MALLOC((x - start)+1);
-                            memmove(tnode->nodeValue, start, (x - start));
-                            *(tnode->nodeValue + (x - start)) = 0;
-                            if (parent_node->firstChild)  {
-                                parent_node->lastChild->nextSibling = (domNode*)tnode;
-                                tnode->previousSibling = parent_node->lastChild;
-                                parent_node->lastChild = (domNode*)tnode;
+                        if (parent_node && ((x - start) || keepCDATA)) {
+                            if (parent_node->lastChild
+                                && parent_node->lastChild->nodeType == TEXT_NODE
+                                && !keepCDATA) {
+                                if ((x - start) && !(only_whites && ignoreWhiteSpaces)) {
+                                    /* normalize text node, i.e. there
+                                     * are no adjacent text nodes */
+                                    tnode = (domTextNode*)parent_node->lastChild;
+                                    tnode->nodeValue =
+                                        REALLOC(tnode->nodeValue,
+                                                tnode->valueLength + x - start + 1);
+                                    memmove(tnode->nodeValue + tnode->valueLength,
+                                            start, (x - start));
+                                    tnode->valueLength += (domLength)(x - start);
+                                    *(tnode->nodeValue + tnode->valueLength) = 0;
+                                }
                             } else {
-                                parent_node->firstChild = parent_node->lastChild = (domNode*)tnode;
+                                if (!(only_whites && ignoreWhiteSpaces)
+                                    && ((x - start) || keepCDATA)) {
+                                    /*----------------------------------------------------
+                                      |   allocate new node for CDATA section data
+                                      \---------------------------------------------------*/
+                                    tnode = (domTextNode*) domAlloc(sizeof(domTextNode));
+                                    memset(tnode, 0, sizeof(domTextNode));
+                                    if (keepCDATA)
+                                        tnode->nodeType      = CDATA_SECTION_NODE;
+                                    else 
+                                        tnode->nodeType      = TEXT_NODE;
+                                    tnode->ownerDocument = doc;
+                                    tnode->nodeNumber    = NODE_NO(doc);
+                                    tnode->parentNode    = parent_node;
+                                    tnode->valueLength   = (domLength)(x - start);
+                                    tnode->nodeValue     = (char*)MALLOC((x - start)+1);
+                                    memmove(tnode->nodeValue, start, (x - start));
+                                    *(tnode->nodeValue + (x - start)) = 0;
+                                    if (parent_node->lastChild)  {
+                                        parent_node->lastChild->nextSibling = (domNode*)tnode;
+                                        tnode->previousSibling = parent_node->lastChild;
+                                        parent_node->lastChild = (domNode*)tnode;
+                                    } else {
+                                        parent_node->firstChild = parent_node->lastChild = (domNode*)tnode;
+                                    }
+                                }
                             }
                         }
                         x += 3;
                     } else {
-                        RetError("Unterminated CDATA definition",(start-xml) );
+                        RetError("Unterminated CDATA definition",(domLength)(start-xml) );
                     }
                     continue;
                  } else {
-                        RetError("Incorrect <!... tag",(start-xml) );
+                        RetError("Incorrect <!... tag",(domLength)(start-xml));
                  }
 
             } else if (*x=='?') {
@@ -677,8 +665,6 @@ XML_SimpleParse (
                             domAlloc(sizeof(domProcessingInstructionNode));
                     memset(pinode, 0, sizeof(domProcessingInstructionNode));
                     pinode->nodeType      = PROCESSING_INSTRUCTION_NODE;
-                    pinode->nodeFlags     = 0;
-                    pinode->namespace     = 0;
                     pinode->ownerDocument = doc;
                     pinode->nodeNumber    = NODE_NO(doc);
                     pinode->parentNode    = parent_node;
@@ -693,7 +679,7 @@ XML_SimpleParse (
                     }
                     *piSep = '\0'; /* temporarily terminate the string */
 
-                    pinode->targetLength = strlen(start);
+                    pinode->targetLength = (domLength)strlen(start);
                     pinode->targetValue  = (char*)MALLOC(pinode->targetLength);
                     memmove(pinode->targetValue, start, pinode->targetLength);
 
@@ -705,7 +691,7 @@ XML_SimpleParse (
                     while (SPACE(*piSep)) {
                         piSep++;
                     }
-                    pinode->dataLength = x - piSep;
+                    pinode->dataLength = (domLength)(x - piSep);
                     pinode->dataValue  = (char*)MALLOC(pinode->dataLength);
                     memmove(pinode->dataValue, piSep, pinode->dataLength);
 
@@ -729,7 +715,7 @@ XML_SimpleParse (
                     }
                     x += 2;
                 } else {
-                    RetError("Unterminated processing instruction(PI)",(start-xml) );
+                    RetError("Unterminated processing instruction(PI)",(domLength)(start-xml) );
                 }
                 continue;
             }
@@ -743,10 +729,10 @@ XML_SimpleParse (
                 x++;
             }
             if (c==0) {
-                RetError("Missing \">\"",(start-xml) );
+                RetError("Missing \">\"",(domLength)(start-xml) );
             }
             if ( (x-start)==1) {
-                RetError("Null markup name",(start-xml) );
+                RetError("Null markup name",(domLength)(start-xml) );
             }
             *x = '\0'; /* temporarily terminate the string */
 
@@ -758,8 +744,6 @@ XML_SimpleParse (
             node = (domNode*) domAlloc(sizeof(domNode));
             memset(node, 0, sizeof(domNode));
             node->nodeType      = ELEMENT_NODE;
-            node->nodeFlags     = 0;
-            node->namespace     = 0;
             node->nodeName      = (char *)&(h->key);
             node->ownerDocument = doc;
             node->nodeNumber    = NODE_NO(doc);
@@ -800,21 +784,21 @@ XML_SimpleParse (
 #endif            
             while ( (c=*x) && (c!='/') && (c!='>') ) {
                 char *ArgName = x;
-                int nArgName;
+                domLength nArgName;
                 char *ArgVal = NULL;
-                int nArgVal = 0;
+                domLength nArgVal = 0;
 
                 while ((c=*x)!=0 && c!='=' && c!='>' && !SPACE(c) ) {
                     x++;
                 }
-                nArgName = x - ArgName;
+                nArgName = (domLength)(x - ArgName);
                 while (SPACE(*x)) {
                     x++;
                 }
                 if (*x=='=') {
                     x++;
                 }
-                saved = *(ArgName + nArgName);
+                savedChar = *(ArgName + nArgName);
                 *(ArgName + nArgName) = '\0'; /* terminate arg name */
 
                 while (SPACE(*x)) {
@@ -834,9 +818,9 @@ XML_SimpleParse (
                         }
                         x++;
                     }
-                    nArgVal = x - ArgVal;
+                    nArgVal = (domLength)(x - ArgVal);
                     if (c==0) {
-                        RetError("Unterminated string",(ArgVal - xml - 1) );
+                        RetError("Unterminated string",(domLength)(ArgVal - xml - 1));
                     } else {
                         x++;
                     }
@@ -849,11 +833,10 @@ XML_SimpleParse (
                         x++;
                     }
                     if (c==0) {
-                        RetError("Missing \">\"",(start-xml));
+                        RetError("Missing \">\"",(domLength)(start-xml));
                     }
-                    nArgVal = x - ArgVal;
+                    nArgVal = (domLength)(x - ArgVal);
                 }
-
                 
 #ifdef TDOM_NS
                 /*------------------------------------------------------------
@@ -878,7 +861,10 @@ XML_SimpleParse (
                     if (ampersandSeen) {
                         if (!TranslateEntityRefs(attrnode->nodeValue,
                                                  &(attrnode->valueLength) )) {
-                            RetError("Entity parsing error",(start-xml));
+                            *(ArgName + nArgName) = savedChar;
+                            FREE (attrnode->nodeValue);
+                            FREE (attrnode);
+                            RetError("Entity parsing error",(domLength)(x - xml));
                         }
                     }
                     
@@ -932,7 +918,6 @@ XML_SimpleParse (
                     attrnode->parentNode  = node;
                     attrnode->nodeName    = (char *)&(h->key);
                     attrnode->nodeType    = ATTRIBUTE_NODE;
-                    attrnode->nodeFlags   = 0;
                     attrnode->nodeValue   = (char*)MALLOC(nArgVal+1);
                     attrnode->valueLength = nArgVal;
                     memmove(attrnode->nodeValue, ArgVal, nArgVal);
@@ -940,7 +925,10 @@ XML_SimpleParse (
                     if (ampersandSeen) {
                         if (!TranslateEntityRefs(attrnode->nodeValue,
                                                  &(attrnode->valueLength) )) {
-                            RetError("Entity parsing error", (start - xml));
+                            *(ArgName + nArgName) = savedChar;
+                            FREE (attrnode->nodeValue);
+                            FREE (attrnode);
+                            RetError("Entity parsing error", (domLength)(x - xml));
                         }
                     }
                     if (attrList) {
@@ -952,7 +940,7 @@ XML_SimpleParse (
 #ifdef TDOM_NS
                 }
 #endif 
-                *(ArgName + nArgName) = saved;
+                *(ArgName + nArgName) = savedChar;
                 while (SPACE(*x)) {
                     x++;
                 }
@@ -1024,8 +1012,16 @@ XML_SimpleParse (
                 hasContent = 0;
                 x++;
                 if (*x!='>') {
-                    RetError("Syntax Error",(x - xml - 1) );
+                    RetError("Syntax Error",(domLength)(x - xml - 1));
                 }
+#ifdef TDOM_NS 
+                /* pop active namespaces */
+                while ( (activeNSpos >= 0) &&
+                        (activeNS[activeNSpos].depth == depth) )
+                {
+                    activeNSpos--;
+                } 
+#endif                                   
             }
             if (x[1] == 0) {
 #ifdef TDOM_NS
@@ -1047,7 +1043,11 @@ XML_SimpleParse (
             }
         }
     }
-    RetError("Unexpected end",(x - xml) );
+    if (forest && parent_node == parent) {
+        FREE ((char *) activeNS);
+        return TCL_OK;
+    }
+    RetError("Unexpected end",(domLength)(x - xml));
 
 } /* XML_SimpleParse */
 
@@ -1056,27 +1056,57 @@ XML_SimpleParse (
 /*----------------------------------------------------------------------------
 |   XML_SimpleParseDocument
 |
-|       Create a document, parses the XML string starting at 'pos' and
-|       continuing to the first encountered error.
+|       Create a document, parses the XML string and continuing to the
+|       first encountered error.
 |
 \---------------------------------------------------------------------------*/
 domDocument *
 XML_SimpleParseDocument (
     char    *xml,              /* Complete text of the file being parsed  */
     int      ignoreWhiteSpaces,
+    int      keepCDATA,
+    int      forest,
     char    *baseURI,
-    char    *extResolver,
-    int     *pos,
+    Tcl_Obj *extResolver,
+    domLength *pos,
     char   **errStr
 ) {
     domDocument   *doc = domCreateDoc(baseURI, 0);
-
+    domNode *save, *node = NULL;
+    Tcl_HashEntry *h;
+    int hnew;
+    
     if (extResolver) {
-        doc->extResolver = extResolver;
+        doc->extResolver = tdomstrdup (Tcl_GetString (extResolver));
+    }
+
+    if (forest) {
+        // Create umbrella tag
+        h = Tcl_CreateHashEntry(&HASHTAB(doc,tdom_tagNames), "forestroot",
+                                &hnew);
+        node = (domNode*) domAlloc(sizeof(domNode));
+        memset(node, 0, sizeof(domNode));
+        node->nodeType      = ELEMENT_NODE;
+        node->nodeName      = (char *)&(h->key);
+        node->ownerDocument = doc;
+        doc->rootNode->firstChild = node;
+        doc->rootNode->lastChild = node;
     }
     
     *pos = 0;
-    XML_SimpleParse (xml, pos, doc, NULL, ignoreWhiteSpaces, errStr);
+    XML_SimpleParse (xml, pos, doc, node, ignoreWhiteSpaces, keepCDATA,
+                     forest, errStr);
+    if (forest) {
+        doc->rootNode->firstChild = node->firstChild;
+        doc->rootNode->lastChild = node->lastChild;
+        save = node;
+        for (node = doc->rootNode->firstChild;
+             node != NULL;
+             node = node->nextSibling) {
+            node->parentNode = NULL;
+        }
+        domFree ((void*)save);
+    }
     domSetDocumentElement (doc);
 
     return doc;

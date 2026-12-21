@@ -2,14 +2,14 @@
 #   Copyright (c) 1999-2001 Jochen Loewer (loewerj@hotmail.com)   
 #----------------------------------------------------------------------------
 #
-#   $Id: xslt.tcl,v 1.13 2005/04/11 01:43:54 rolf Exp $
+#   $Id$
 #
 #
 #   A simple command line XSLT processor using tDOMs XSLT engine.
 #
 #
 #   The contents of this file are subject to the Mozilla Public License
-#   Version 1.1 (the "License"); you may not use this file except in
+#   Version 2.0 (the "License"); you may not use this file except in
 #   compliance with the License. You may obtain a copy of the License at
 #   http://www.mozilla.org/MPL/
 #
@@ -64,19 +64,27 @@ proc xsltmsgcmd {msg terminate} {
     puts stderr "xslt message: $msg"
 }
 
-#set ::tDOM::extRefHandlerDebug 1
+# Set this variable to a true value if you want to see on stderr with
+# what arguments the scripted external entities handler will be
+# called.
+set ::tDOM::extRefHandlerDebug 0
 
+set xmlfd [xmlOpenFile $xmlFile]
 set xmldoc [dom parse -baseurl [baseURL $xmlFile] \
                       -externalentitycommand extRefHandler \
                       -keepEmpties \
-                      [xmlReadFile $xmlFile] ]
+                      -channel $xmlfd]
+close $xmlfd
 
+set xsltfd [xmlOpenFile $xsltFile]
 dom setStoreLineColumn 1
 set xsltdoc [dom parse -baseurl [baseURL $xsltFile] \
                        -externalentitycommand extRefHandler \
                        -keepEmpties \
-                       [xmlReadFile $xsltFile] ]
+                       -channel $xsltfd]
 dom setStoreLineColumn 0
+close $xsltfd
+
 if {[catch {$xmldoc xslt -xsltmessagecmd xsltmsgcmd $xsltdoc resultDoc} \
          errMsg]} {
     puts stderr $errMsg
@@ -100,13 +108,13 @@ switch $outputOpt {
         } else {
             set indent no
         }
-        puts [$resultDoc asXML -indent $indent -escapeNonASCII \
-                -doctypeDeclaration $doctypeDeclaration]
+        $resultDoc asXML -indent $indent -escapeNonASCII \
+            -channel stdout -doctypeDeclaration $doctypeDeclaration
     }
     asHTML -
     html {
-        puts [$resultDoc asHTML -escapeNonASCII -htmlEntities \
-                -doctypeDeclaration $doctypeDeclaration]
+        $resultDoc asHTML -escapeNonASCII -htmlEntities \
+            -channel stdout -doctypeDeclaration $doctypeDeclaration
     }
     asText -
     text {
@@ -117,3 +125,5 @@ switch $outputOpt {
         exit 1
     }
 }
+
+proc exit args {}

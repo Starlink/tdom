@@ -5,14 +5,16 @@
 #
 #    domnamespace-1.*: misc tests
 #    domnamespace-2.*: moving namespaced nodes from one document to another
+#    domnamespace-3.*: moving namespaced nodes within a document
+#    domnamespace-4.*: createNodeCmd and namespaces
 #
 # Copyright (c) 2002 Rolf Ade.
 #
-# RCS: @(#) $Id: domnamespace.test,v 1.6 2003/09/28 00:32:31 rolf Exp $
+# RCS: @(#) $Id$
 
 source [file join [file dir [info script]] loadtdom.tcl]
 
-test domnamespace-1.1 {multiple definition of the same namespace (same prefix/uri)} {need_i18n} {
+test domnamespace-1.1 {multiple definition of the same namespace (same prefix/uri)} {
     set ch [open [file join [pwd] [file dir [info script]] data/REC-xslt-19991116.xml]]
     fconfigure $ch -encoding iso8859-1
     set doc [dom parse -channel $ch]
@@ -224,20 +226,6 @@ test domnamespace-2.11 {moving nodes with namespaced attributes between document
     set result
 } {<root xmlns="NS2"><doc1elem xmlns=""><a xmlns:p="foo" p:b="c"/></doc1elem></root>}
 
-test domnamespace-2.11 {moving nodes with namespaced attributes between documents} {
-    set doc1 [dom parse {<root xmlns:p="foo"><doc1elem><a p:b="c"/></doc1elem></root>}]
-    set root1 [$doc1 documentElement]
-    set doc2 [dom parse {<root xmlns="NS2"/>}]
-    set root2 [$doc2 documentElement]
-
-    set node [$root1 removeChild [$root1 firstChild]]
-    $root2 appendChild $node
-    set result [$root2 asXML -indent none]
-    $doc1 delete
-    $doc2 delete
-    set result
-} {<root xmlns="NS2"><doc1elem xmlns=""><a xmlns:p="foo" p:b="c"/></doc1elem></root>}
-
 test domnamespace-2.12 {moving nodes with namespaced attributes between documents} {
     set doc1 [dom parse {<root xmlns:p="foo"><doc1elem><a p:b="c"/></doc1elem></root>}]
     set root1 [$doc1 documentElement]
@@ -282,7 +270,7 @@ test domnamespace-2.14 {moving nodes with namespaced attributes between document
     set result
 } {<root xmlns="NS2"><e xmlns=""><doc1elem xmlns="NS1"><a xmlns:p="foo" p:b="c"/></doc1elem></e></root>}
 
-test domnamespace-2.14 {moving nodes with namespaced attributes between documents} {
+test domnamespace-2.15 {moving nodes with namespaced attributes between documents} {
     set doc1 [dom parse {<root xmlns="NS1" xmlns:p="foo"><doc1elem><a p:b="c"/></doc1elem></root>}]
     set root1 [$doc1 documentElement]
     set doc2 [dom parse {<root xmlns="NS2"><e xmlns=""/></root>}]
@@ -299,6 +287,187 @@ test domnamespace-2.14 {moving nodes with namespaced attributes between document
     $doc2 delete
     set result
 } {doc1elem a}
+
+test domnamespace-2.16 {It is not recommended to create attributes that look like namespace declarations} {
+    set doc [[dom parse {<test xmlns="foo"/>}] documentElement]
+    set child [[dom parse {<item/>}] documentElement]
+    $child setAttribute xmlns "foo"
+    $doc appendChild $child
+    $doc asXML -indent none
+} {<test xmlns="foo"><item xmlns="" xmlns="foo"/></test>}
+
+test domnamespace-2.17 {It is not recommended to create xml namespace declarations} {
+    set doc [[dom parse {<test xmlns="foo"/>}] documentElement]
+    set child [[dom parse {<item/>}] documentElement]
+    $child setAttributeNS "" xmlns "foo"
+    $doc appendChild $child
+    $doc asXML -indent none
+} {<test xmlns="foo"><item xmlns="foo" xmlns=""/></test>}
+
+test domnamespace-3.1 {moving namespaced nodes within a document} {
+    set doc [dom parse {<doc><e xmlns="foo"><ee/></e><e xmlns="bar"/></doc>}]
+    set root [$doc documentElement]
+    set nodeToMove [$doc selectNodes {/doc/node()[1]/node()[1]}]
+    set newParent [$doc selectNodes {/doc/node()[2]}]
+    $newParent appendChild $nodeToMove
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<doc><e xmlns="foo"/><e xmlns="bar"><ee xmlns="foo"/></e></doc>}
+
+
+namespace eval nodeCmds {
+    dom createNodeCmd -namespace foo.bar elementNode ns1:e1
+    dom createNodeCmd -namespace foo.bar elementNode e1
+    dom createNodeCmd textNode t
+    dom createNodeCmd -tagName e1 elementNode e1NoNS
+}
+
+test domnamespace-4.1 {createNodeCmd and namespace} {
+    dom createDocument doc doc
+    $doc documentElement root
+    $root appendFromScript {
+        nodeCmds::ns1:e1 {nodeCmds::t "this"}
+    }
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<doc><ns1:e1 xmlns:ns1="foo.bar">this</ns1:e1></doc>}
+
+test domnamespace-4.2 {createNodeCmd and namespace} {
+    dom createDocumentNS foo.bar ns1:doc doc
+    $doc documentElement root
+    $root appendFromScript {
+        nodeCmds::ns1:e1 {nodeCmds::t "this"}
+    }
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<ns1:doc xmlns:ns1="foo.bar"><ns1:e1>this</ns1:e1></ns1:doc>}
+
+test domnamespace-4.3 {createNodeCmd and namespace} {
+    dom createDocumentNS foo.bar doc doc
+    $doc documentElement root
+    $root appendFromScript {
+        nodeCmds::ns1:e1 {nodeCmds::t "this"}
+    }
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<doc xmlns="foo.bar"><ns1:e1 xmlns:ns1="foo.bar">this</ns1:e1></doc>}
+
+test domnamespace-4.4 {createNodeCmd and namespace} {
+    dom createDocumentNS foo.bar doc doc
+    $doc documentElement root
+    $root appendFromScript {
+        nodeCmds::e1 {
+            nodeCmds::e1NoNS att attValue {nodeCmds::t "this"}
+        }
+    }
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<doc xmlns="foo.bar"><e1><e1 xmlns="" att="attValue">this</e1></e1></doc>}
+
+test domnamespace-4.5 {createNodeCmd and namespace} {
+    dom createDocumentNS foo.bar doc doc
+    $doc documentElement root
+    $root appendFromScript {
+        nodeCmds::e1 {
+            nodeCmds::e1NoNS att attValue {nodeCmds::t "this"}
+        }
+    }
+    set result [$doc selectNodes -namespaces {fb foo.bar} string(/fb:doc/fb:e1/e1/@att)]
+    $doc delete
+    set result
+} {attValue}
+
+test domnamespace-4.6 {createNodeCmd and namespace} {
+    set xml {
+        <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" >
+            <w:style w:type="paragraph" w:styleId="Normal">
+            </w:style>
+            <w:style w:type="paragraph" w:styleId="Heading">
+            </w:style>
+        </w:styles>
+    }
+    dom parse $xml doc
+    $doc selectNodesNamespaces {w http://schemas.openxmlformats.org/wordprocessingml/2006/main}
+    set result [$doc selectNodes -list {/w:styles/w:style string(@w:styleId)}]
+    $doc delete
+    set result
+} {Normal Heading}
+
+namespace eval nodeCmds {
+    set w http://schemas.openxmlformats.org/wordprocessingml/2006/main
+    dom createNodeCmd -namespace $w  elementNode w:style
+    dom createNodeCmd -namespace $w -noNamespacedAttributes  elementNode w:stylenna
+}
+
+test domnamespace-4.7 {createNodeCmd and namespace} {
+    dom createDocumentNS http://schemas.openxmlformats.org/wordprocessingml/2006/main w:styles doc
+    $doc documentElement root
+    $root appendFromScript {
+        nodeCmds::w:style w:type paragraph w:styleId Normal
+        nodeCmds::w:style w:type paragraph w:styleId Heading
+    }
+    $doc selectNodesNamespaces {w http://schemas.openxmlformats.org/wordprocessingml/2006/main}
+    set result [$doc selectNodes -list {/w:styles/w:style string(@w:styleId)}]
+    $doc delete
+    set result
+} {Normal Heading}
+
+test domnamespace-4.8 {createNodeCmd and namespace} {
+    dom createDocumentNS http://schemas.openxmlformats.org/wordprocessingml/2006/main w:styles doc
+    $doc documentElement root
+    $doc selectNodesNamespaces {
+        w http://schemas.openxmlformats.org/wordprocessingml/2006/main
+        t http://schemas.openxmlformats.org/wordprocessingml/2006/main
+    }
+    $root appendFromScript {
+        nodeCmds::w:style t:type paragraph t:styleId Normal
+        nodeCmds::w:style w:type paragraph w:styleId Heading
+    }
+    set result [$doc selectNodes -list {/w:styles/w:style string(@w:styleId)}]
+    $doc delete
+    set result
+} {Normal Heading}
+
+test domnamespace-4.9 {createNodeCmd and namespace} {
+    dom createDocumentNS http://schemas.openxmlformats.org/wordprocessingml/2006/main w:styles doc
+    $doc documentElement root
+    $root appendFromScript {
+        nodeCmds::w:style w:type paragraph w:styleId Normal xml:space preserve
+        nodeCmds::w:style w:type paragraph w:styleId Heading
+    }
+    set result [$root selectNodes -list {w:style string(@w:styleId)}]
+    $doc delete
+    set result
+} {Normal Heading}
+
+test domnamespace-4.9.1 {createNodeCmd and namespace} {
+    dom createDocumentNS http://schemas.openxmlformats.org/wordprocessingml/2006/main w:styles doc
+    $doc documentElement root
+    $root appendFromScript {
+        nodeCmds::w:style {w:type paragraph w:styleId Normal xml:space preserve} {}
+        nodeCmds::w:style {w:type paragraph w:styleId Heading} {}
+    }
+    set result [$root selectNodes -list {w:style string(@w:styleId)}]
+    $doc delete
+    set result
+} {Normal Heading}
+
+test domnamespace-4.10 {createNodeCmd and namespace} {
+    dom createDocumentNS http://schemas.openxmlformats.org/wordprocessingml/2006/main w:styles doc
+    $doc documentElement root
+    $root appendFromScript {
+        nodeCmds::w:stylenna w:styleId Normal
+    }
+    set result [$root selectNodes -list {w:stylenna string(@w:styleId)}]
+    $doc delete
+    set result
+} {{}}
+                
 
 # cleanup
 ::tcltest::cleanupTests

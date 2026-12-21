@@ -2,10 +2,8 @@
 |   Copyright (C) 1999  Jochen C. Loewer (loewerj@hotmail.com)
 +-----------------------------------------------------------------------------
 |
-|   Rcsid: @(#)$Id: nodecmd.c,v 1.20 2005/03/26 14:08:06 rolf Exp $
-|
 |   The contents of this file are subject to the Mozilla Public License
-|   Version 1.1 (the "License"); you may not use this file except in
+|   Version 2.0 (the "License"); you may not use this file except in
 |   compliance with the License. You may obtain a copy of the License at
 |   http://www.mozilla.org/MPL/
 |
@@ -41,19 +39,7 @@
 #include <tcldom.h>
 #include <tcl.h>
 #include <nodecmd.h>
-
-#define PARSER_NODE 9999 /* Hack so that we can invoke XML parser */
-/* More hacked domNodeTypes - used to signal, that we want to check
-   name/data of the node to create. */
-#define ELEMENT_NODE_ANAME_CHK 10000
-#define ELEMENT_NODE_AVALUE_CHK 10001
-#define ELEMENT_NODE_CHK 10002
-#define TEXT_NODE_CHK 10003
-#define COMMENT_NODE_CHK 10004
-#define CDATA_SECTION_NODE_CHK 10005
-#define PROCESSING_INSTRUCTION_NODE_NAME_CHK 10006
-#define PROCESSING_INSTRUCTION_NODE_VALUE_CHK 10007
-#define PROCESSING_INSTRUCTION_NODE_CHK 10008
+#include <domjson.h>
 
 /*----------------------------------------------------------------------------
 |   Types
@@ -88,27 +74,22 @@ typedef struct CurrentStack {
 typedef struct NodeInfo {
     int   type;
     char *namespace;
+    int   jsonType;
+    char *tagName;
+    int   flags;
 } NodeInfo;
-
-#ifndef TCL_THREADS
-  static CurrentStack dataKey;
-# define TSDPTR(a) a
-#else
-  static Tcl_ThreadDataKey dataKey;
-# define TSDPTR(a) (CurrentStack*)Tcl_GetThreadData((a),sizeof(CurrentStack))
-#endif
 
 /*----------------------------------------------------------------------------
 |   Forward declarations
 |
 \---------------------------------------------------------------------------*/
-static void * StackPush  _ANSI_ARGS_((void *));
-static void * StackPop   _ANSI_ARGS_((void));
-static void * StackTop   _ANSI_ARGS_((void));
-static int    NodeObjCmd _ANSI_ARGS_((ClientData,Tcl_Interp*,int,Tcl_Obj *CONST o[]));
-static void   StackFinalize _ANSI_ARGS_((ClientData));
+static void * StackPush  (Tcl_Interp *, void *);
+static void * StackPop   (Tcl_Interp *);
+static void * StackTop   (Tcl_Interp *);
+static int    NodeObjCmd (ClientData, Tcl_Interp *, int, Tcl_Obj *const o[]);
+static void   StackFinalize (ClientData, Tcl_Interp *);
 
-extern int tcldom_appendXML (Tcl_Interp*, domNode*, Tcl_Obj*);
+extern int tcldom_appendXML (Tcl_Interp *, domNode *, Tcl_Obj *);
 
 
 /*----------------------------------------------------------------------------
@@ -116,19 +97,23 @@ extern int tcldom_appendXML (Tcl_Interp*, domNode*, Tcl_Obj*);
 |
 \---------------------------------------------------------------------------*/
 static void *
-StackPush (element)
-    void *element;
-{
+StackPush (
+    Tcl_Interp *interp,
+    void *element
+) {
     StackSlot *newElement;
-    CurrentStack *tsdPtr = TSDPTR(&dataKey);
+    CurrentStack *csPtr =
+	(CurrentStack *) Tcl_GetAssocData(interp, "tdom_stk", NULL);
+
+    /* nodecmd_init() initialize "tdom_stk", so csPtr never will be NULL. */
 
     /*-------------------------------------------------------------------
     |   Reuse already allocated stack slots, if any
     |
     \------------------------------------------------------------------*/
-    if (tsdPtr->currentSlot && tsdPtr->currentSlot->nextPtr) {
-        tsdPtr->currentSlot = tsdPtr->currentSlot->nextPtr;
-        tsdPtr->currentSlot->element = element;
+    if (csPtr->currentSlot && csPtr->currentSlot->nextPtr) {
+        csPtr->currentSlot = csPtr->currentSlot->nextPtr;
+        csPtr->currentSlot->element = element;
         return element;
     }
 
@@ -136,23 +121,18 @@ StackPush (element)
     |   Allocate new stack slot
     |
     \------------------------------------------------------------------*/
-    newElement = (StackSlot *)MALLOC(sizeof(StackSlot));
+    newElement = (StackSlot *) MALLOC(sizeof(StackSlot));
     memset(newElement, 0, sizeof(StackSlot));
 
-    if (tsdPtr->elementStack == NULL) {
-        tsdPtr->elementStack = newElement;
-#ifdef TCL_THREADS
-        Tcl_CreateThreadExitHandler(StackFinalize, tsdPtr->elementStack);
-#else
-        Tcl_CreateExitHandler (StackFinalize, tsdPtr->elementStack);
-#endif
+    if (csPtr->elementStack == NULL) {
+        csPtr->elementStack = newElement;
     } else {
-        tsdPtr->currentSlot->nextPtr = newElement;
-        newElement->prevPtr = tsdPtr->currentSlot;
+        csPtr->currentSlot->nextPtr = newElement;
+        newElement->prevPtr = csPtr->currentSlot;
     }
 
-    tsdPtr->currentSlot = newElement;
-    tsdPtr->currentSlot->element = element;
+    csPtr->currentSlot = newElement;
+    csPtr->currentSlot->element = element;
 
     return element;
 }
@@ -162,16 +142,17 @@ StackPush (element)
 |
 \---------------------------------------------------------------------------*/
 static void *
-StackPop ()
+StackPop (Tcl_Interp *interp)
 {
     void *element;
-    CurrentStack *tsdPtr = TSDPTR(&dataKey);
+    CurrentStack *csPtr =
+	(CurrentStack *) Tcl_GetAssocData(interp, "tdom_stk", NULL);
 
-    element = tsdPtr->currentSlot->element;
-    if (tsdPtr->currentSlot->prevPtr) {
-        tsdPtr->currentSlot = tsdPtr->currentSlot->prevPtr;
+    element = csPtr->currentSlot->element;
+    if (csPtr->currentSlot->prevPtr) {
+        csPtr->currentSlot = csPtr->currentSlot->prevPtr;
     } else {
-        tsdPtr->currentSlot->element = NULL;
+        csPtr->currentSlot->element = NULL;
     }
 
     return element;
@@ -182,15 +163,16 @@ StackPop ()
 |
 \---------------------------------------------------------------------------*/
 static void *
-StackTop ()
+StackTop (Tcl_Interp *interp)
 {
-    CurrentStack *tsdPtr = TSDPTR(&dataKey);
+    CurrentStack *csPtr =
+	(CurrentStack *) Tcl_GetAssocData(interp, "tdom_stk", NULL);
 
-    if (tsdPtr->currentSlot == NULL) {
+    if (csPtr->currentSlot == NULL) {
         return NULL;
     }
 
-    return tsdPtr->currentSlot->element;
+    return csPtr->currentSlot->element;
 }
 
 
@@ -199,16 +181,19 @@ StackTop ()
 |
 \---------------------------------------------------------------------------*/
 static void
-StackFinalize (clientData)
-    ClientData clientData;
-{
-    StackSlot *tmp, *stack = (StackSlot *)clientData;
+StackFinalize (
+    ClientData clientData,
+    Tcl_Interp *UNUSED(interp)
+) {
+    CurrentStack *csPtr = (CurrentStack *) clientData;
+    StackSlot *tmp, *stack = csPtr->elementStack;
 
     while (stack) {
         tmp = stack->nextPtr;
-        FREE((char*)stack);
+        FREE((char *) stack);
         stack = tmp;
     }
+    FREE((char *) csPtr);
 }
 
 /*
@@ -231,11 +216,12 @@ StackFinalize (clientData)
  *----------------------------------------------------------------------
  */
 static char*
-namespaceTail (nameObj) 
-    Tcl_Obj *nameObj;
+namespaceTail (
+    Tcl_Obj *nameObj
+)    
 {
     char *name,*p;
-    int   len;
+    domLength len;
     
     name = Tcl_GetStringFromObj(nameObj, &len);
     p = name + len;
@@ -264,26 +250,136 @@ NodeObjCmdDeleteProc (
     if (nodeInfo->namespace) {
         FREE (nodeInfo->namespace);
     }
+    if (nodeInfo->tagName) {
+        FREE (nodeInfo->tagName);
+    }
     FREE (nodeInfo);
 }
+
+/*----------------------------------------------------------------------------
+|   nodecmd_processAttributes
+|
+\---------------------------------------------------------------------------*/
+int
+nodecmd_processAttributes (
+    Tcl_Interp *interp,
+    domNode *node,
+    int type,
+    int             objc,
+    Tcl_Obj *const  objv[],
+    Tcl_Obj **cmdObj,
+    int flags
+    )
+{
+    Tcl_Obj **opts;
+    domLength i, len;
+    char *tval, *aval, *p;
+    const char *uri;
+    char **mappings;
+    int maybefq, fq;
+    
+    /*
+     * Allow for following syntax:
+     *   cmd ?-option value ...? ?script?
+     *   cmd ?opton value ...? ?script?
+     *   cmd key_value_list script
+     *       where list contains "-key value ..." or "key value ..."
+     */
+    if (flags & FS_ATT_NO_NAMESPACED) {
+        maybefq = 0;
+    } else {
+        maybefq = 1;
+    }
+    mappings = node->ownerDocument->prefixNSMappings;
+    if ((objc % 2) == 0) {
+        *cmdObj = objv[objc-1];
+        len  = objc - 2; /* skip both command and script */
+        opts = (Tcl_Obj**)objv + 1;
+    } else if((objc == 3)
+              && Tcl_ListObjGetElements(interp,objv[1],&len,&opts)==TCL_OK
+              && (len == 0 || len > 1)) {
+        if ((len % 2)) {
+            Tcl_AppendResult(interp, "list must have "
+                             "an even number of elements", NULL);
+            return TCL_ERROR;
+        }
+        *cmdObj = objv[2];
+    } else {
+        cmdObj = NULL;
+        len  = objc - 1; /* skip command */
+        opts = (Tcl_Obj**)objv + 1;
+    }
+    for (i = 0; i < len; i += 2) {
+        tval = Tcl_GetString(opts[i]);
+        if (*tval == '-') {
+            tval++;
+        }
+        uri = NULL;
+        fq = 0;
+        if (maybefq) {
+            p = tval;
+            while (*p) {
+                if (*p == ':') {
+                    fq = 1;
+                    break;
+                }
+                p++;
+            }
+        }
+        if (abs(type) == ELEMENT_NODE_ANAME_CHK
+            || abs(type) == ELEMENT_NODE_CHK) {
+            if (!tcldom_nameCheck (interp, tval, "attribute", fq)) {
+                return TCL_ERROR;
+            }
+        }
+        if (fq) {
+            *p = '\0';
+            uri = domLookupPrefixWithMappings (node, tval, mappings);
+            if (!uri) {
+                Tcl_ResetResult (interp);
+                Tcl_AppendResult (interp, "Attribute prefix '", tval,
+                                  "' does not resolve", NULL);
+                *p = ':';
+                return TCL_ERROR;
+            }
+            *p = ':';
+        }
+        aval = Tcl_GetString(opts[i+1]);
+        if (abs(type) == ELEMENT_NODE_AVALUE_CHK
+            || abs(type) == ELEMENT_NODE_CHK) {
+            if (!tcldom_textCheck (interp, aval, "attribute")) {
+                return TCL_ERROR;
+            }
+        }
+        if (uri) {
+            domSetAttributeNS (node, tval, aval, uri, 1);
+        } else {
+            domSetAttribute(node, tval, aval);
+        }
+    }
+    return TCL_OK;
+}
+
 
 /*----------------------------------------------------------------------------
 |   NodeObjCmd
 |
 \---------------------------------------------------------------------------*/
 static int
-NodeObjCmd (arg, interp, objc, objv)
-    ClientData      arg;                /* Type of node to create. */
-    Tcl_Interp    * interp;             /* Current interpreter. */
-    int             objc;               /* Number of arguments. */
-    Tcl_Obj *CONST  objv[];             /* Argument objects. */
-{
-    int type, createType, len, dlen, i, ret, disableOutputEscaping = 0, 
+NodeObjCmd (
+    ClientData      arg,                /* Type of node to create. */
+    Tcl_Interp    * interp,             /* Current interpreter. */
+    int             objc,               /* Number of arguments. */
+    Tcl_Obj *const  objv[]             /* Argument objects. */
+) {
+    int type, createType, ret, disableOutputEscaping = 0, 
         index = 1;
+    domLength len, dlen;
     char *tag, *p, *tval, *aval;
     domNode *parent, *newNode = NULL;
+    domTextNode *textNode = NULL;
     domDocument *doc;
-    Tcl_Obj *cmdObj, **opts;
+    Tcl_Obj *cmdObj;
     NodeInfo *nodeInfo = (NodeInfo*) arg;
 
     /*------------------------------------------------------------------------
@@ -292,7 +388,7 @@ NodeObjCmd (arg, interp, objc, objv)
     |
     \-----------------------------------------------------------------------*/
 
-    parent = (domNode *)StackTop();    
+    parent = (domNode *) StackTop(interp);
     if (parent == NULL) {
         Tcl_AppendResult(interp, "called outside domNode context", NULL);
         return TCL_ERROR;
@@ -316,9 +412,17 @@ NodeObjCmd (arg, interp, objc, objv)
     case COMMENT_NODE_CHK:       
     case TEXT_NODE:              
     case TEXT_NODE_CHK:
+        tval = NULL;
         if (objc != 2) {
             if (abs(type) == TEXT_NODE || abs(type) == TEXT_NODE_CHK) {
-                if (objc != 3 ||
+                if (objc == 1 &&
+                    (nodeInfo->jsonType == JSON_NULL
+                     || nodeInfo->jsonType == JSON_TRUE
+                     || nodeInfo->jsonType == JSON_FALSE)) {
+                    tval = "";
+                    len = 0;
+                }
+                else if (objc != 3 ||
                     strcmp ("-disableOutputEscaping",
                             Tcl_GetStringFromObj (objv[1], &len))!=0) {
                     Tcl_WrongNumArgs(interp, 1, objv,
@@ -333,7 +437,9 @@ NodeObjCmd (arg, interp, objc, objv)
                 return TCL_ERROR;
             }
         }
-        tval = Tcl_GetStringFromObj(objv[index], &len);
+        if (!tval) {
+            tval = Tcl_GetStringFromObj(objv[index], &len);
+        }
         switch (abs(type)) {
         case TEXT_NODE_CHK:
             if (!tcldom_textCheck (interp, tval, "text")) return TCL_ERROR;
@@ -351,11 +457,12 @@ NodeObjCmd (arg, interp, objc, objv)
             createType = nodeInfo->type;
             break;
         }
-        newNode = (domNode*)domNewTextNode(doc, tval, len, createType);
+        textNode = domNewTextNode(doc, tval, len, createType);
+        textNode->info = nodeInfo->jsonType;
         if (disableOutputEscaping) {
-            newNode->nodeFlags |= DISABLE_OUTPUT_ESCAPING;
+            textNode->nodeFlags |= DISABLE_OUTPUT_ESCAPING;
         }
-        domAppendChild(parent, newNode);
+        domAppendChild(parent, (domNode*) textNode);
         break;
 
     case PROCESSING_INSTRUCTION_NODE_NAME_CHK:
@@ -393,67 +500,35 @@ NodeObjCmd (arg, interp, objc, objv)
     case ELEMENT_NODE_AVALUE_CHK:
     case ELEMENT_NODE_CHK:
     case ELEMENT_NODE:
-        tag = Tcl_GetStringFromObj(objv[0], &len);
-        p = tag + len;
-        /* Isolate just the tag name, i.e. skip it's parent namespace */
-        while (--p > tag) {
-            if ((*p == ':') && (*(p-1) == ':')) {
-                p++; /* just after the last "::" */
-                tag = p;
-                break;
+        if (!nodeInfo->tagName) {
+            tag = Tcl_GetStringFromObj(objv[0], &len);
+            p = tag + len;
+            /* Isolate just the tag name, i.e. skip it's parent namespace */
+            while (--p > tag) {
+                if ((*p == ':') && (*(p-1) == ':')) {
+                    p++; /* just after the last "::" */
+                    tag = p;
+                    break;
+                }
             }
-        }
-
-        newNode = domAppendNewElementNode (parent, tag, NULL);
-        
-        /*
-         * Allow for following syntax:
-         *   cmd ?-option value ...? ?script?
-         *   cmd ?opton value ...? ?script?
-         *   cmd key_value_list script
-         *       where list contains "-key value ..." or "key value ..."
-         */
-
-        if ((objc % 2) == 0) {
-            cmdObj = objv[objc-1];
-            len  = objc - 2; /* skip both command and script */
-            opts = (Tcl_Obj**)objv + 1;
-        } else if((objc == 3)
-                  && Tcl_ListObjGetElements(interp,objv[1],&len,&opts)==TCL_OK
-                  && (len == 0 || len > 1)) {
-            if ((len % 2)) {
-                Tcl_AppendResult(interp, "list must have "
-                                 "an even number of elements", NULL);
-                return TCL_ERROR;
-            }
-            cmdObj = objv[2];
         } else {
-            cmdObj = NULL;
-            len  = objc - 1; /* skip command */
-            opts = (Tcl_Obj**)objv + 1;
+            tag = nodeInfo->tagName;
         }
-        for (i = 0; i < len; i += 2) {
-            tval = Tcl_GetString(opts[i]);
-            if (*tval == '-') {
-                tval++;
-            }
-            if (abs(type) == ELEMENT_NODE_ANAME_CHK
-                || abs(type) == ELEMENT_NODE_CHK) {
-                if (!tcldom_nameCheck (interp, tval, "attribute", 0)) {
-                    return TCL_ERROR;
-                }
-            }
-            aval = Tcl_GetString(opts[i+1]);
-            if (abs(type) == ELEMENT_NODE_AVALUE_CHK
-                || abs(type) == ELEMENT_NODE_CHK) {
-                if (!tcldom_textCheck (interp, aval, "attribute")) {
-                    return TCL_ERROR;
-                }
-            }
-            domSetAttribute(newNode, tval, aval);
+
+        newNode = domAppendNewElementNode (parent, tag, nodeInfo->namespace);
+        newNode->info = nodeInfo->jsonType;
+
+        cmdObj = NULL;
+        if (nodecmd_processAttributes (interp, newNode, type, objc, objv,
+                                       &cmdObj, nodeInfo->flags)
+            != TCL_OK) {
+            return TCL_ERROR;
         }
         if (cmdObj) {
             ret = nodecmd_appendFromScript(interp, newNode, cmdObj);
+        }
+        if (newNode->firstChild == NULL && nodeInfo->flags & FS_NOT_EMPTY) {
+            domDeleteNode (newNode, NULL, NULL);
         }
         break;
     }
@@ -461,7 +536,7 @@ NodeObjCmd (arg, interp, objc, objv)
     if (type < 0 && newNode != NULL) {
         char buf[64];
         tcldom_createNodeObj(interp, newNode, buf);
-        Tcl_SetObjResult(interp, Tcl_NewStringObj(buf, strlen(buf)));
+        Tcl_SetObjResult(interp, Tcl_NewStringObj(buf, (domLength)strlen(buf)));
     }
     
     if (ret == TCL_OK) doc->nodeFlags |= NEEDS_RENUMBERING;
@@ -504,15 +579,17 @@ NodeObjCmd (arg, interp, objc, objv)
 |
 \---------------------------------------------------------------------------*/
 int
-nodecmd_createNodeCmd (interp, objc, objv, checkName, checkCharData)
-    Tcl_Interp    * interp;             /* Current interpreter. */
-    int             objc;               /* Number of arguments. */
-    Tcl_Obj *CONST  objv[];             /* Argument objects. */
-    int             checkName;          /* Flag: Name checks? */
-    int             checkCharData;      /* Flag: Data checks? */
-{
-    int ix, index, ret, type, nodecmd = 0;
+nodecmd_createNodeCmd (
+    Tcl_Interp    * interp,             /* Current interpreter. */
+    int             objc,               /* Number of arguments. */
+    Tcl_Obj *const  objv[],             /* Argument objects. */
+    int             checkName,          /* Flag: Name checks? */
+    int             checkCharData       /* Flag: Data checks? */
+) {
+    int index, ret, type, nodecmd = 0, jsonType = 0, haveJsonType = 0;
+    int isElement = 0, flags = 0;
     char *nsName, buf[64];
+    Tcl_Obj *tagName = NULL, *namespace = NULL;
     Tcl_DString cmdName;
     NodeInfo *nodeInfo;
 
@@ -526,25 +603,89 @@ nodecmd_createNodeCmd (interp, objc, objv, checkName, checkCharData)
         ELM_NODE, TXT_NODE, CDS_NODE, CMT_NODE, PIC_NODE, PRS_NODE
     };
 
-    static CONST84 char *subcmds[] = {
+    static const char *subcmds[] = {
         "elementNode", "textNode", "cdataNode", "commentNode", "piNode",
         "parserNode", NULL
     };
 
-    if (objc != 3 && objc != 4) {
+    static const char *options[] = {
+        "-returnNodeCmd", "-jsonType", "-tagName", "-namespace",
+        "-noNamespacedAttributes", "-notempty", NULL
+    };
+
+    enum option {
+        o_returnNodeCmd, o_jsonType, o_tagName, o_namespace,
+        o_noNamespacedAttributes, o_notempty
+    };
+
+    static const char *jsonTypes[] = {
+        "NONE",
+        "ARRAY",
+        "OBJECT",
+        "NULL",
+        "TRUE",
+        "FALSE",
+        "STRING",
+        "NUMBER",
+        "BOOLEAN"
+    };
+
+    if (objc < 3 ) {
         goto usage;
     }
-    if (objc == 4) {
-        if (strcmp(Tcl_GetString(objv[1]), "-returnNodeCmd")) {
-            goto usage;
+
+    while (objc > 3) {
+        if (Tcl_GetIndexFromObj (interp, objv[1], options, "option",
+                                 0, &index) != TCL_OK) {
+            return TCL_ERROR;
         }
-        nodecmd = 1;
-        ix = 2;
-    } else {
-        nodecmd = 0;
-        ix = 1;
+        switch ((enum option) index) {
+        case o_returnNodeCmd:
+            nodecmd = 1;
+            objc--;
+            objv++;
+            break;
+            
+        case o_jsonType:
+            if (Tcl_GetIndexFromObj (interp, objv[2], jsonTypes, "jsonType",
+                                     1, &jsonType) != TCL_OK) {
+                return TCL_ERROR;
+            }
+            haveJsonType = 1;
+            objc -= 2;
+            objv += 2;
+            break;
+            
+        case o_tagName:
+            tagName = objv[2];
+            objc -= 2;
+            objv += 2;
+            break;
+
+        case o_namespace:
+            namespace = objv[2];
+            objc -= 2;
+            objv += 2;
+            break;
+
+        case o_noNamespacedAttributes:
+            flags  |= FS_ATT_NO_NAMESPACED;
+            objc--;
+            objv++;
+            break;
+
+        case o_notempty:
+            flags  |= FS_NOT_EMPTY;
+            objc--;
+            objv++;
+            break;
+        }
     }
-    ret = Tcl_GetIndexFromObj(interp, objv[ix], subcmds, "option", 0, &index);
+    if (objc != 3) {
+        goto usage;
+    }
+
+    ret = Tcl_GetIndexFromObj(interp, objv[1], subcmds, "nodeType", 0, &index);
     if (ret != TCL_OK) {
         return ret;
     }
@@ -564,24 +705,33 @@ nodecmd_createNodeCmd (interp, objc, objv, checkName, checkCharData)
     if (strcmp(nsName, "::")) {
         Tcl_DStringAppend(&cmdName, "::", 2);
     }
-    Tcl_DStringAppend(&cmdName, Tcl_GetString(objv[ix+1]), -1);
+    Tcl_DStringAppend(&cmdName, Tcl_GetString(objv[2]), -1);
 
-    nodeInfo = (NodeInfo *) MALLOC (sizeof (NodeInfo));
-    nodeInfo->namespace = NULL;
     Tcl_ResetResult (interp);
     switch ((enum subCmd)index) {
     case ELM_NODE: 
-        if (!tcldom_nameCheck(interp, namespaceTail(objv[ix+1]), "tag", 0)) {
-            FREE (nodeInfo);
-            return TCL_ERROR;
-        }
-        if (checkName && checkCharData) {
-            type = ELEMENT_NODE_CHK;
-        } else if (checkName) {
-            type = ELEMENT_NODE_ANAME_CHK;
-        } else if (checkCharData) {
-            type = ELEMENT_NODE_AVALUE_CHK;
+        isElement = 1;
+        if (!haveJsonType) {
+            if (!tcldom_nameCheck(interp, namespaceTail(objv[2]),
+                                  "tag", 0)) {
+                return TCL_ERROR;
+            }
+            if (checkName && checkCharData) {
+                type = ELEMENT_NODE_CHK;
+            } else if (checkName) {
+                type = ELEMENT_NODE_ANAME_CHK;
+            } else if (checkCharData) {
+                type = ELEMENT_NODE_AVALUE_CHK;
+            } else {
+                type = ELEMENT_NODE;
+            }
         } else {
+            if (jsonType > 2) {
+                Tcl_SetResult(interp, "For an element node the jsonType"
+                              " argument must be one out of this list: ARRAY"
+                              " OBJECT NONE.", NULL);
+                return TCL_ERROR;
+            }
             type = ELEMENT_NODE;
         }
         break;
@@ -589,9 +739,20 @@ nodecmd_createNodeCmd (interp, objc, objv, checkName, checkCharData)
         type = PARSER_NODE;
         break;
     case TXT_NODE: 
-        if (checkCharData) {
-            type = TEXT_NODE_CHK;
+        if (!haveJsonType) {
+            if (checkCharData) {
+                type = TEXT_NODE_CHK;
+            } else {
+                type = TEXT_NODE;
+            }
         } else {
+            if (jsonType < 3 && jsonType > 0) {
+                Tcl_SetResult(interp, "For a text node the jsonType "
+                              "argument must be one out of this list: "
+                              "TRUE FALSE NULL NUMBER STRING NONE or BOOLEAN",
+                              NULL);
+                return TCL_ERROR;
+            }
             type = TEXT_NODE;
         }
         break;
@@ -620,11 +781,49 @@ nodecmd_createNodeCmd (interp, objc, objv, checkName, checkCharData)
             type = PROCESSING_INSTRUCTION_NODE;
         }
         break;
+    default:
+        Tcl_SetResult (interp, "Invalid/unexpected node type", NULL);
+        return TCL_ERROR;
+    }
+
+    if (tagName && !isElement) {
+        Tcl_SetResult(interp, "The -tagName option is allowed only for "
+                      "element node commands.", NULL);
+        return TCL_ERROR;        
+    }
+
+    if (namespace && !isElement) {
+        Tcl_SetResult(interp, "The -namespace option is allowed only for "
+                      "element node commands.", NULL);
+        return TCL_ERROR;
+    }
+
+    if ((flags & ~FS_ATT_NO_NAMESPACED) && !isElement) {
+        Tcl_SetResult(interp, "The -noNamespacedAttributes option is allowed "
+                      "only for element node commands.", NULL);
+        return TCL_ERROR;
     }
     
+    if (haveJsonType && type != ELEMENT_NODE && type != TEXT_NODE) {
+        Tcl_SetResult(interp, "Only element and text nodes may have a "
+                      "JSON type.", NULL);
+        return TCL_ERROR;        
+    }
+    
+    nodeInfo = (NodeInfo *) MALLOC (sizeof (NodeInfo));
+    nodeInfo->namespace = NULL;
+    nodeInfo->flags = flags;
     nodeInfo->type = type;
     if (nodecmd) {
         nodeInfo->type *= -1; /* Signal this fact */
+    }
+    nodeInfo->jsonType = jsonType;
+    nodeInfo->tagName = NULL;
+    if (namespace) {
+        nodeInfo->namespace = tdomstrdup (Tcl_GetString(namespace));
+    }
+    if (tagName) {
+        nodeInfo->tagName = tdomstrdup (Tcl_GetString(tagName));
     }
     Tcl_CreateObjCommand(interp, Tcl_DStringValue(&cmdName), NodeObjCmd,
                          (ClientData)nodeInfo, NodeObjCmdDeleteProc);
@@ -634,7 +833,10 @@ nodecmd_createNodeCmd (interp, objc, objv, checkName, checkCharData)
     return TCL_OK;
 
  usage:
-    Tcl_AppendResult(interp, "dom createNodeCmd ?-returnNodeCmd?"
+    Tcl_AppendResult(interp, "dom createNodeCmd\n"
+                     "\t?-returnNodeCmd?\n"
+                     "\t?-jsonType <jsonType>?\n"
+                     "\t?-tagName <tagName>?\n"
                      " nodeType cmdName", NULL);
     return TCL_ERROR;
 }
@@ -658,28 +860,34 @@ nodecmd_createNodeCmd (interp, objc, objv, checkName, checkCharData)
  */
 
 int
-nodecmd_appendFromScript (interp, node, cmdObj)
-    Tcl_Interp *interp;                 /* Current interpreter. */
-    domNode    *node;                   /* Parent dom node */
-    Tcl_Obj    *cmdObj;                 /* Argument objects. */
-{
-    int ret;
+nodecmd_appendFromScript (
+    Tcl_Interp *interp,                /* Current interpreter. */
+    domNode    *node,                  /* Parent dom node */
+    Tcl_Obj    *cmdObj                 /* Argument objects. */
+) {
+    int ret, insideEval;
     domNode *oldLastChild, *child, *nextChild;
-
+    domDocument *doc;
+    
     if (node->nodeType != ELEMENT_NODE) {
         Tcl_SetResult (interp, "NOT_AN_ELEMENT : can't append nodes", NULL);
         return TCL_ERROR;
     }
     
+    doc = node->ownerDocument;
     oldLastChild = node->lastChild;
 
-    StackPush((void *)node);
+    StackPush(interp, (void *) node);
+    insideEval = (doc->nodeFlags & INSIDE_FROM_SCRIPT);
+    if (!insideEval) {
+        doc->nodeFlags |= INSIDE_FROM_SCRIPT;
+    }
     Tcl_AllowExceptions(interp);
-    ret = Tcl_EvalObj(interp, cmdObj);
+    ret = Tcl_EvalObjEx(interp, cmdObj, 0);
     if (ret != TCL_ERROR) {
         Tcl_ResetResult(interp);
     }
-    StackPop();
+    StackPop(interp);
 
     if (ret == TCL_ERROR) {
         if (oldLastChild) {
@@ -700,7 +908,15 @@ nodecmd_appendFromScript (interp, node, cmdObj)
             node->lastChild = NULL;
         }
     }
-            
+
+    if (!insideEval) {
+        /* Top level reached */
+        node->ownerDocument->nodeFlags &= ~INSIDE_FROM_SCRIPT;
+        if (doc->nodeFlags & DELETE_AFTER_FROM_SCRIPT) {
+            tcldom_deleteDoc(interp, doc);
+            return TCL_BREAK;
+        }
+    }
     return (ret == TCL_BREAK) ? TCL_OK : ret;
 }
 
@@ -727,13 +943,13 @@ nodecmd_appendFromScript (interp, node, cmdObj)
  */
 
 int
-nodecmd_insertBeforeFromScript (interp, node, cmdObj, refChild)
-    Tcl_Interp *interp;                 /* Current interpreter. */
-    domNode    *node;                   /* Parent dom node */
-    Tcl_Obj    *cmdObj;                 /* Argument objects. */
-    domNode    *refChild;               /* Insert new childs before this
+nodecmd_insertBeforeFromScript (
+    Tcl_Interp *interp,                 /* Current interpreter. */
+    domNode    *node,                   /* Parent dom node */
+    Tcl_Obj    *cmdObj,                 /* Argument objects. */
+    domNode    *refChild                /* Insert new children before this
                                          * node; may be NULL */
-{
+) {
     int      ret;
     domNode *storedLastChild, *n;
 
@@ -751,7 +967,7 @@ nodecmd_insertBeforeFromScript (interp, node, cmdObj, refChild)
         /* If node is the root node of a document and refChild
            is in deed a child of this node, then 
            refChild->parentNode will be NULL. In this case, we
-           loop throu the childs of node, to see, if the refChild
+           loop throu the children of node, to see, if the refChild
            is valid. */
         Tcl_ResetResult (interp);
         if (node->ownerDocument->rootNode == node) {
@@ -800,11 +1016,22 @@ nodecmd_insertBeforeFromScript (interp, node, cmdObj, refChild)
 |
 \---------------------------------------------------------------------------*/
 
-void *
-nodecmd_currentNode(void)
+domNode *
+nodecmd_currentNode(Tcl_Interp *interp)
 {
-    return StackTop();
+    return StackTop(interp);
 }
+
+
+void
+nodecmd_init (Tcl_Interp *interp) 
+{
+    CurrentStack *csPtr = (CurrentStack *) MALLOC(sizeof(CurrentStack));
+    csPtr->elementStack = NULL;
+    csPtr->currentSlot = NULL;
+    Tcl_SetAssocData(interp, "tdom_stk", StackFinalize, (ClientData) csPtr);
+}
+
 
 /* EOF $RCSfile $ */
 

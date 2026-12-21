@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="iso-8859-1"?>
-<!-- $Id: REC-xslt-19991116.xml,v 1.1 2002/03/03 01:03:02 rolf Exp $ -->
+<!-- $Id$ -->
 <!DOCTYPE spec PUBLIC "-//W3C//DTD Specification V2.0//EN"
-                      "/XML/1998/06/xmlspec-v20.dtd" [
+                      "xmlspec-v20.dtd" [
 <!ENTITY XML "http://www.w3.org/TR/REC-xml">
 <!ENTITY XMLNames "http://www.w3.org/TR/REC-xml-names">
 <!ENTITY XSLT.ns "http://www.w3.org/1999/XSL/Transform">

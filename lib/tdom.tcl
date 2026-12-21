@@ -2,14 +2,14 @@
 #   Copyright (c) 1999 Jochen Loewer (loewerj@hotmail.com)
 #----------------------------------------------------------------------------
 #
-#   $Id: tdom.tcl,v 1.20 2008/05/24 21:59:58 rolf Exp $
+#   $Id$
 #
 #
 #   The higher level functions of tDOM written in plain Tcl.
 #
 #
 #   The contents of this file are subject to the Mozilla Public License
-#   Version 1.1 (the "License"); you may not use this file except in
+#   Version 2.0 (the "License"); you may not use this file except in
 #   compliance with the License. You may obtain a copy of the License at
 #   http://www.mozilla.org/MPL/
 #
@@ -51,11 +51,13 @@ namespace eval ::dom {
     }
 }
 
-namespace eval ::tDOM { 
+namespace eval ::tdom { 
     variable extRefHandlerDebug 0
     variable useForeignDTD ""
+    variable utf8bom 0
 
-    namespace export xmlOpenFile xmlReadFile extRefHandler baseURL
+    namespace export xmlOpenFile xmlReadFile xmlReadFileForSimple \
+        extRefHandler baseURL
 }
 
 #----------------------------------------------------------------------------
@@ -428,7 +430,7 @@ proc ::dom::domNode::substringData { node offset count } {
     } {
         return -code error "NOT_SUPPORTED_ERR: node is not a cdata node"
     }
-    set endOffset [expr $offset + $count - 1]
+    set endOffset {[expr $offset + $count - 1]}
     return [string range [$node nodeValue] $offset $endOffset]
 }
 
@@ -640,7 +642,7 @@ proc ::dom::xpathFunc::system-property { ctxNode pos
 # 
 # Just add more mappings (and mail them to the tDOM mailing list, please).
 
-proc tDOM::IANAEncoding2TclEncoding {IANAName} {
+proc ::tdom::IANAEncoding2TclEncoding {IANAName} {
     
     # First the most widespread encodings with there
     # preferred MIME name, to speed lookup in this
@@ -657,7 +659,7 @@ proc tDOM::IANAEncoding2TclEncoding {IANAName} {
     switch [string tolower $IANAName] {
         "us-ascii"    {return ascii}
         "utf-8"       {return utf-8}
-        "utf-16"      {return unicode; # not sure about this}
+        "utf-16"      {return unicode}
         "iso-8859-1"  {return iso8859-1}
         "iso-8859-2"  {return iso8859-2}
         "iso-8859-3"  {return iso8859-3}
@@ -735,11 +737,24 @@ proc tDOM::IANAEncoding2TclEncoding {IANAName} {
 }
 
 #----------------------------------------------------------------------------
-#   xmlOpenFile
+#   xmlOpenFileWorker
 #
 #----------------------------------------------------------------------------
-proc tDOM::xmlOpenFile {filename {encodingString {}}} {
-
+proc ::tdom::xmlOpenFileWorker {filename {encodingString {}} {forSimple 0} {forRead 0}} {
+    variable utf8bom
+    
+    # This partly (mis-)use the encoding of a channel handed to [dom
+    # parse -channel ..] as a marker: if the channel encoding is utf-8
+    # then behind the scene Tcl_Read() is used, otherwise
+    # Tcl_ReadChars(). This is used for the encodings understood (and
+    # checked) by the used expat implementation: utf-8 and utf-16 (in
+    # either byte order).
+    #
+    # The -translation auto used used in the fconfigure commands which
+    # set the encoding isn't strictly necessary in case the parser is
+    # expat (because it handles that internally) but it is the right
+    # thing for the simple parser.
+    
     set fd [open $filename]
 
     if {$encodingString != {}} {
@@ -749,9 +764,11 @@ proc tDOM::xmlOpenFile {filename {encodingString {}}} {
     # The autodetection of the encoding follows
     # XML Recomendation, Appendix F
 
-    fconfigure $fd -encoding binary
+    fconfigure $fd -translation binary
     if {![binary scan [read $fd 4] "H8" firstBytes]} {
-        # very short (< 4 Bytes) file
+        # very short (< 4 Bytes) file, that means not a well-formed
+        # XML at all (the shortes possible would be <[a-zA-Z]/>).
+        # Don't report that here but let the parser do that.
         seek $fd 0 start
         set encString UTF-8
         return $fd
@@ -759,17 +776,55 @@ proc tDOM::xmlOpenFile {filename {encodingString {}}} {
     
     # First check for BOM
     switch [string range $firstBytes 0 3] {
-        "feff" -
-        "fffe" {
+        "feff" {
             # feff: UTF-16, big-endian BOM
+            if {$forSimple || $forRead} {
+                if {[package vsatisfies [package provide Tcl] 9-]} {
+                    seek $fd 2 start
+                    fconfigure $fd -encoding utf-16be -translation auto
+                } else {
+                    error "UTF-16be is not supported"
+                }
+            } else {
+                seek $fd 0 start
+                set encString UTF-16be
+                fconfigure $fd -encoding utf-8 -translation auto
+            }
+            return $fd
+        }
+        "fffe" {
             # ffef: UTF-16, little-endian BOM
-            seek $fd 0 start
-            set encString UTF-16            
-            fconfigure $fd -encoding identity
+            set encString UTF-16le          
+            if {$forSimple || $forRead} {
+                seek $fd 2 start
+                if {[package vsatisfies [package provide Tcl] 9-]} {
+                    fconfigure $fd -encoding utf-16le -translation auto
+                } else {
+                    fconfigure $fd -encoding unicode -translation auto
+                }
+            } else {
+                seek $fd 0 start
+                fconfigure $fd -encoding utf-8 -translation auto
+            }
             return $fd
         }
     }
-
+    
+    if {$utf8bom} {
+        # According to the Unicode standard
+        # (http://www.unicode.org/versions/Unicode5.0.0/ch02.pdf) the
+        # "[u]se of a BOM is neither required nor recommended for
+        # UTF-8". Nevertheless such files exits. If the programmer
+        # explcitely enables this by setting ::tdom::utf8bom to true
+        # this is handled here.
+        if {[string range $firstBytes 0 5] eq "efbbbf"} {
+            set encString UTF-8
+            seek $fd 3 start
+            fconfigure $fd -encoding utf-8 -translation auto
+            return $fd
+        }
+    }
+    
     # If the entity has a XML Declaration, the first four characters
     # must be "<?xm".
     switch $firstBytes {
@@ -814,26 +869,65 @@ proc tDOM::xmlOpenFile {filename {encodingString {}}} {
             # UCS-4
             error "UCS-4 not supported"
         }
-        "003c003f" -
-        "3c003f00" {
+            "003c003f" {
             # UTF-16, big-endian, no BOM
-            # UTF-16, little-endian, no BOM
+            if {$forSimple || $forRead} {
+                if {[package vsatisfies [package provide Tcl] 9-]} {
+                    set encoding utf-16be
+                } else {
+                    error "UTF-16be is not supported by the simple parser"
+                }
+            } else {
+                set encoding utf-8
+            }
             seek $fd 0 start
-            set encoding identity
-            set encString UTF-16
+            set encString UTF-16be
+        }
+        "3c003f00" {
+            # UTF-16, little-endian, no BOM
+            if {$forSimple || $forRead} {
+                if {[package vsatisfies [package provide Tcl] 9-]} {
+                    set encoding utf-16le
+                } else {
+                    set encoding unicode
+                }
+            } else {
+                set encoding utf-8
+            }
+            seek $fd 0 start
+            set encString UTF-16le          
         }
         "4c6fa794" {
             # EBCDIC in some flavor
-            error "EBCDIC not supported"
+            if {[package vsatisfies [package provide Tcl] 9-]} {
+                seek $fd 0 start
+                set encoding ebcdic
+            } else {
+                error "EBCDIC not supported"
+            }
         }
         default {
             # UTF-8 without an encoding declaration
             seek $fd 0 start
-            set encoding identity
+            set encoding utf-8
             set encString "UTF-8"
         }
     }
-    fconfigure $fd -encoding $encoding
+    fconfigure $fd -encoding $encoding -translation auto
+    return $fd
+}
+
+#----------------------------------------------------------------------------
+#   xmlOpenFile
+#
+#----------------------------------------------------------------------------
+proc ::tdom::xmlOpenFile {filename {encodingString {}}} {
+
+    if {$encodingString != {}} {
+        upvar $encodingString encString
+    }
+    
+    set fd [xmlOpenFileWorker $filename encString]
     return $fd
 }
 
@@ -841,13 +935,29 @@ proc tDOM::xmlOpenFile {filename {encodingString {}}} {
 #   xmlReadFile
 #
 #----------------------------------------------------------------------------
-proc tDOM::xmlReadFile {filename {encodingString {}}} {
+proc ::tdom::xmlReadFile {filename {encodingString {}}} {
 
     if {$encodingString != {}} {
         upvar $encodingString encString
     }
     
-    set fd [xmlOpenFile $filename encString]
+    set fd [xmlOpenFileWorker $filename encString 0 1]
+    set data [read $fd [file size $filename]]
+    close $fd 
+    return $data
+}
+
+#----------------------------------------------------------------------------
+#   xmlReadFileForSimple
+#
+#----------------------------------------------------------------------------
+proc ::tdom::xmlReadFileForSimple {filename {encodingString {}}} {
+
+    if {$encodingString != {}} {
+        upvar $encodingString encString
+    }
+    
+    set fd [xmlOpenFileWorker $filename encString 1]
     set data [read $fd [file size $filename]]
     close $fd 
     return $data
@@ -862,12 +972,12 @@ proc tDOM::xmlReadFile {filename {encodingString {}}} {
 #----------------------------------------------------------------------------
 
 if {![catch {package require uri}]} {
-    proc tDOM::extRefHandler {base systemId publicId} {
+    proc ::tdom::extRefHandler {base systemId publicId} {
         variable extRefHandlerDebug
         variable useForeignDTD
 
         if {$extRefHandlerDebug} {
-            puts stderr "tDOM::extRefHandler called with:"
+            puts stderr "::tdom::extRefHandler called with:"
             puts stderr "\tbase:     '$base'"
             puts stderr "\tsystemId: '$systemId'"
             puts stderr "\tpublicId: '$publicId'"
@@ -876,7 +986,7 @@ if {![catch {package require uri}]} {
             if {$useForeignDTD != ""} {
                 set systemId $useForeignDTD
             } else {
-                error "::tDOM::useForeignDTD does\
+                error "::tdom::useForeignDTD does\
                         not point to the foreign DTD"
             }
         }
@@ -884,6 +994,13 @@ if {![catch {package require uri}]} {
         array set uriData [uri::split $absolutURI]
         switch $uriData(scheme) {
             file {
+                if {$::tcl_platform(platform) eq "windows"} {
+                    # Strip leading / for drive based paths
+                    if {[string match /?:* $uriData(path)]} {
+                        set uriData(path) [string range $uriData(path) 1 end]
+                    }
+                }
+                # FIXME - path should be URL-decoded
                 return [list string $absolutURI [xmlReadFile $uriData(path)]]
             }
             default {
@@ -900,16 +1017,85 @@ if {![catch {package require uri}]} {
 #   filename.
 #
 #----------------------------------------------------------------------------
+proc ::tdom::baseURL {path} {
+    # FIXME - path components need to be URL-encoded
 
-proc tDOM::baseURL {path} {
-    switch [file pathtype $path] {
-        "relative" {
-            return "file://[pwd]/$path"
-        }
-        default {
-            return "file://$path"
+    # Note [file join] will return path as is if it is already absolute.
+    # Also on Windows, it will change \ -> /. This is necessary because
+    # file URIs must always use /, never \.
+    set path [file join [pwd] $path]
+
+    if {$::tcl_platform(platform) ne "windows"} {
+        return "file://$path"
+    } else {
+        if {[string match //* $path]} {
+            # UNC path
+            return "file:$path"
+        } else {
+            # Drive based path
+            return "file:///$path"
         }
     }
+}
+
+namespace eval ::tdom::json {
+    namespace export asDict
+}
+
+# The argument node may be an element node as well as a document node.
+proc ::tdom::json::asDict {node} {
+    return [nodesAsDict [$node childNodes] [$node jsonType]]
+}
+
+proc ::tdom::json::nodesAsDict {nodes parentType} {
+    set result ""
+    foreach n $nodes {
+        set children [$n childNodes]
+        set jsonType [$n jsonType]
+        set childrendValue [nodesAsDict $children $jsonType]
+
+        switch $jsonType {
+            OBJECT {
+                if {[$n nodeName] ne "objectcontainer" || $parentType eq "OBJECT"} {
+                    lappend result [$n nodeName]
+                }
+                lappend result $childrendValue
+            }
+            NONE {
+                lappend result [$n nodeName] $childrendValue
+            }
+            ARRAY {
+                if {[$n nodeName] ne "arraycontainer" || $parentType eq "OBJECT"} {
+                    lappend result [$n nodeName]
+                }
+                lappend result $childrendValue
+            }
+            default {
+                set op [expr {[llength $nodes] > 1 ? "lappend" : "set"} ]
+                $op result [$n nodeValue]
+            }
+        }
+    }
+    return $result
+}
+
+namespace eval ::tDOM { 
+    variable extRefHandlerDebug 0
+    variable useForeignDTD ""
+
+    namespace export xmlOpenFile xmlReadFile xmlReadFileForSimple \
+        extRefHandler baseURL
+}
+
+foreach ::tdom::cmd {
+    xmlOpenFile
+    xmlReadFile
+    xmlReadFileForSimple
+    extRefHandler
+    baseURL
+    IANAEncoding2TclEncoding
+} {
+    interp alias {} ::tDOM::$::tdom::cmd {} ::tdom::$::tdom::cmd
 }
 
 # EOF

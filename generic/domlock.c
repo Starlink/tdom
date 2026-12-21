@@ -2,10 +2,8 @@
 |   Copyright (C) 1999  Jochen C. Loewer (loewerj@hotmail.com)
 +-----------------------------------------------------------------------------
 |
-|   $Id: domlock.c,v 1.9 2005/06/10 00:21:57 rolf Exp $
-|
 |   The contents of this file are subject to the Mozilla Public License
-|   Version 1.1 (the "License"); you may not use this file except in
+|   Version 2.0 (the "License"); you may not use this file except in
 |   compliance with the License. You may obtain a copy of the License at
 |   http://www.mozilla.org/MPL/
 |
@@ -27,10 +25,10 @@
 |
 \---------------------------------------------------------------------------*/
 
-#ifdef TCL_THREADS
 
 #include <dom.h>
 
+#ifdef TCL_THREADS
 
 /*----------------------------------------------------------------------------
 |   Global list of document lock structures. These should be finalized
@@ -155,7 +153,7 @@ domLocksDetach(domDocument *doc)
 |
 \---------------------------------------------------------------------------*/
 void
-domLocksFinalize(ClientData dummy)
+domLocksFinalize(ClientData UNUSED(dummy))
 {
     domlock *tmp, *dl;
 

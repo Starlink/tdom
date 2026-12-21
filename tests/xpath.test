@@ -5,7 +5,7 @@
 # Tested commands and object commands:
 #    xpath-1.*: Function tests
 #    xpath-2.*: i18n
-#    xpath-3.*: NaN/Inf
+#    xpath-3.*: NaN/Inf, number conversion
 #    xpath-4.*: Tcl coded XPath functions and additional Tcl coded
 #               XPath functions
 #    xpath-5.*: XPath lexer/parser tests
@@ -15,7 +15,7 @@
 #
 # Copyright (c) 2002 - 2007 Rolf Ade.
 #
-# RCS: @(#) $Id: xpath.test,v 1.24 2007/08/23 16:34:19 rolf Exp $
+# RCS: @(#) $Id$
 
 source [file join [file dir [info script]] loadtdom.tcl]
 
@@ -85,6 +85,54 @@ test xpath-1.14 {ceiling, according errata to section 4.4} {
 test xpath-1.15 {ceiling, according errata to section 4.4} {
     $root selectNodes {ceiling('3.2e2')}
 } {NaN}
+
+test xpath-1.16 {floor} {
+    $root selectNodes floor(1.1)
+} 1
+
+test xpath-1.17 {floor} {
+    $root selectNodes floor('1.1')
+} 1
+
+test xpath-1.18 {floor} {
+    $root selectNodes floor(1.9999)
+} 1
+
+test xpath-1.19 {floor} {
+    $root selectNodes floor(-1.9999)
+} -2
+
+test xpath-1.20 {ceiling} {
+    $root selectNodes ceiling(1.1)
+} 2
+
+test xpath-1.21 {ceiling} {
+    $root selectNodes ceiling('1.1')
+} 2
+
+test xpath-1.22 {ceiling} {
+    $root selectNodes ceiling(1.9999)
+} 2
+
+test xpath-1.23 {ceiling} {
+    $root selectNodes ceiling(-1.9999)
+} -1
+
+test xpath-1.24 {round} {
+    $root selectNodes round(1.1)
+} 1
+
+test xpath-1.25 {round} {
+    $root selectNodes round('1.1')
+} 1
+
+test xpath-1.26 {round} {
+    $root selectNodes round(1.9999)
+} 2
+
+test xpath-1.27 {round} {
+    $root selectNodes round(-1.9999)
+} -2
 
 $doc delete
 
@@ -203,7 +251,7 @@ test xpath-3.20 {Infinity divided by Infinity} {
     $root selectNodes {(2 div 0) div (3 div 0)}
 } {NaN}
 
-test xpath-3.21 {Infinity divided by postive number} {
+test xpath-3.21 {Infinity divided by positive number} {
     $root selectNodes {(2.7 div 0) div 23}
 } {Infinity}
 
@@ -211,7 +259,7 @@ test xpath-3.22 {Infinity divided by negative number} {
     $root selectNodes {(2.7 div 0) div -23}
 } {-Infinity}
 
-test xpath-3.23 {-Infinity divided by postive number} {
+test xpath-3.23 {-Infinity divided by positive number} {
     $root selectNodes {(-2.7 div 0) div 23}
 } {-Infinity}
 
@@ -265,6 +313,40 @@ test xpath-3.35 {Infinity minus -Infinity} {
 
 $doc delete
 
+set doc [dom parse {<a>
+    <b>
+        <number>1</number>
+    </b>
+    <b>
+        <number>4</number>
+    </b>
+    <b>
+        <number>6</number>
+    </b>
+    <b>
+        <number>7</number>
+    </b>
+    <b>
+        <number>0xA</number>
+    </b>
+    <b>
+        <number>0xB</number>
+    </b>
+    </a>}]
+test xpath-3.36 {number conversion} {
+    $doc selectNodes {count(/a/b[number>4])}
+} {2}
+
+test xpath-3.37 {number conversion} {
+    $doc selectNodes {count(/a/b[4<number])}
+} {2}
+
+test xpath-3.38 {mod by a float that casts to integer 0} {
+    $doc selectNodes { 2 mod 0.2}
+} {NaN}
+
+$doc delete
+
 set doc [dom parse {<root xmlns:myNS="myNS">Foo</root>}]
 set root [$doc documentElement]
 
@@ -306,7 +388,7 @@ test xpath-4.5 {tcl coded additional XPath function} {
 test xpath-4.6 {tcl coded additional XPath function - error reported} {
     catch {$root selectNodes {mycontains(., 'bo', 'ba')}} errMsg
     set errMsg
-} {Tcl error while executing XPATH extension function 'mycontains':
+} {Tcl error while executing XPath extension function 'mycontains':
 mycontains(): wrong # of args!}
 
 proc ::dom::xpathFunc::wrongreturn {ctxNode pos nodeListNode nodeList args} {
@@ -316,7 +398,7 @@ proc ::dom::xpathFunc::wrongreturn {ctxNode pos nodeListNode nodeList args} {
 test xpath-4.7 {tcl coded additional XPath function - unknown return type} {
     catch {$root selectNodes {wrongreturn('foo')}} errMsg
     set errMsg
-} {Unknown type of return value "footype" from tcl coded XPath function "wrongreturn"!}
+} {Unknown type of return value "footype" from Tcl coded XPath function "wrongreturn"!}
 
 proc ::dom::xpathFunc::returnnumber {ctxNode pos nodeListNode nodeList args} {
     return [list number "42"]
@@ -448,8 +530,123 @@ proc ::dom::xpathFunc::errorStack {ctxNode pos nodeListNode nodeList args} {
 test xpath-4.18 {error stack in tcl coded additional XPath function} {
     set result [catch {$root selectNodes errorStack()} errMsg]
     lappend result $errMsg
-} {1 {Tcl error while executing XPATH extension function 'errorStack':
+} {1 {Tcl error while executing XPath extension function 'errorStack':
 Some error}}
+
+proc ::dom::xpathFunc::stringReturn {args} {return x}
+
+test xpath-4.19 {tcl coded additional XPath function - return implicit string result} {
+    $root selectNodes stringReturn(.)
+} {x}
+
+test xpath-4.20 {tcl coded additional XPath function - return implicit string result} {
+    $root selectNodes stringReturn()
+} {x}
+
+proc ::dom::xpathFunc::ctxNode {ctxNode args} {
+    return [list "nodes" $ctxNode]
+}
+
+test xpath-4.21 {tcl coded additional XPath function - return node} {
+    $root selectNodes {string(ctxNode()/node())} 
+} {Foo}
+
+dom parse {<doc>
+<e>1</e>
+<e>2</e>
+<e>3</e>
+<e>4</e>
+<e>5</e>
+    </doc>} doc1
+
+proc ::dom::xpathFunc::useXPath {ctxNode pos nodeListNode nodeList args} {
+
+    if {[llength $args] != 2} {
+        error "useXPath(): wrong # of args!"
+    }
+    foreach { arg1Typ arg1Value } $args break
+    if {$arg1Typ ne "nodes" || [llength $arg1Value] != 1} {
+        error "wrong argument: expecting one node"
+    }
+    set result [list]
+    for {set i 5} {$i > 0} {incr i -2} {
+        lappend result [$arg1Value selectNodes {*[position()=$i]}]
+    }
+    for {set i 1} {$i < 6} {incr i 2} {
+        lappend result [$arg1Value selectNodes {*[position()=$i]}]
+    }
+    # Result will be a XPath result set, that means in document order
+    # and de-duplicated.
+    return [list "nodes" $result]
+}
+
+test xpath-4.22 {tcl coded additional XPath function - use XPath on the document in the function} {
+    set result [list]
+    foreach node [$doc1 selectNodes useXPath(/doc)] {
+        lappend result [$node text]
+    }
+    join $result " "
+} {1 3 5}
+
+
+proc ::dom::xpathFunc::long0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789name {ctxNode args} {
+    return [list "string" "fromlongprocname"]
+}
+
+test xpath-4.23 {tcl coded additional XPath function - long XPath function name} {
+    $doc1 selectNodes long0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789name()
+} {fromlongprocname}
+
+proc ::dom::xpathFunc::toolong0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789name {ctxNode args} {
+    return [list "string" "fromlongprocname"]
+}
+
+test xpath-4.24 {tcl coded additional XPath function - long XPath function name} {
+    catch {$doc1 selectNodes toolong0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789name()}
+} {1}
+
+proc ::dom::xpathFunc::invalidBoolResult {ctxNode pos nodeListNode nodeList args} {
+    return [list bool foo]
+}
+
+test xpath-4.25 {tcl coded additional XPath function -invalid bool result} {
+    catch {$doc selectNodes invalidBoolResult()}
+} 1
+
+proc ::dom::xpathFunc::invalidNumberResult {ctxNode pos nodeListNode nodeList args} {
+    return [list number "foo"]
+}
+
+test xpath-4.26 {tcl coded additional XPath function -invalid number result} {
+    catch {$doc selectNodes invalidNumberResult()}
+} 1
+
+proc ::dom::xpathFunc::test427 {ctxNode pos nodeListNode nodeList args} {
+    if {![info exists ::test427]} {
+        set ::test427 $nodeList
+    } else {
+        if {$::test427 ne $nodeList} {
+            error "unexpected differing nodelists in test 4.27"
+        }
+    }
+    return [list bool 1]
+}
+
+test xpath-4.27 {tcl coded additional XPath function -nodeList arg content} {
+    catch {unset ::test427}
+    expr {[$doc1 selectNodes {/doc/e[position() mod 2 = 0][test427()]}] eq $::test427}
+} 1
+
+test xpath-4.27.1 {tcl coded additional XPath function -nodeList arg content} {
+    catch {unset ::test427}
+    set result ""
+    foreach node [$doc1 selectNodes {/doc/e[position() mod 2 = 0][test427()]}] {
+        lappend result [$node selectNodes string()]
+    }
+    set result
+} {2 4}
+
+$doc1 delete
 
 test xpath-5.1 {erroneous XPath expr: missing right brace in predicate} {
     set result [catch {$root selectNodes {*[1}} errMsg]
@@ -457,9 +654,9 @@ test xpath-5.1 {erroneous XPath expr: missing right brace in predicate} {
 } {1 {Predicate: Expected "RBRACKET" for '*[1' 
 
 Parsed symbols:
-     0 WCARDNAME        0    0.000     0  *
-     1 LBRACKET         0    0.000     1  
-     2 INTNUMBER        1    1.000     2  }}
+     0 WCARDNAME        0 000000000     0  *
+     1 LBRACKET         0 000000000     1  
+     2 INTNUMBER        1 000000001     2  }}
 
 test xpath-5.2 {erroneous XPath expr: missing right brace in predicate} {
     set result [catch {$root selectNodes {*[1][@attr}} errMsg]
@@ -467,12 +664,12 @@ test xpath-5.2 {erroneous XPath expr: missing right brace in predicate} {
 } {1 {Predicate: Expected "RBRACKET" for '*[1][@attr' 
 
 Parsed symbols:
-     0 WCARDNAME        0    0.000     0  *
-     1 LBRACKET         0    0.000     1  
-     2 INTNUMBER        1    1.000     2  
-     3 RBRACKET         0    0.000     3  
-     4 LBRACKET         0    0.000     4  
-     5 ATTRIBUTE        0    0.000     9  attr}}
+     0 WCARDNAME        0 000000000     0  *
+     1 LBRACKET         0 000000000     1  
+     2 INTNUMBER        1 000000001     2  
+     3 RBRACKET         0 000000000     3  
+     4 LBRACKET         0 000000000     4  
+     5 ATTRIBUTE        0 000000000     9  attr}}
 
 test xpath-5.3 {erroneous XPath expr: missing left brace in predicate} {
     catch {$root selectNodes {*1]}}
@@ -720,6 +917,412 @@ test xpath-5.27 {erroneous XPath expr} {
     set result
 } {1}
 
+test xpath-5.28 {afl-fuzz found seg faulting 'xpath expr'} {
+    set doc [dom parse <a/>]
+    set result [catch {$doc selectNodes {@a//b::*}}]
+    $doc delete
+    set result
+} {1}
+
+test xpath-5.29 {afl-fuzz found seg faulting 'xpath expr'} {
+    set doc [dom parse <a/>]
+    set result [catch {$doc selectNodes {a[1=a::a]}}]
+    $doc delete
+    set result
+} {1}
+
+test xpath-5.30 {afl-fuzz found seg faulting 'xpath expr'} {
+    set doc [dom parse <a/>]
+    set result [catch {$doc selectNodes [string repeate 9 239]@d}]
+    $doc delete
+    set result
+} {1}
+
+test xpath-5.31 {Limits} {
+    set doc [dom parse <a/>]
+    set result [$doc selectNodes {999999999999999 + 999999999999999}]
+    $doc delete
+    set result
+} {1999999999999998.0}
+
+test xpath-5.32 {Limits} {
+    set doc [dom parse <a/>]
+    set result [$doc selectNodes {9999999999999999999 + 9999999999999999999}]
+    $doc delete
+    set result
+} {2e+19}
+
+test xpath-5.33 {afl-fuzz found seg faulting 'xpath expr'} {
+    set doc [dom parse <a/>]
+    set result [catch {$doc selectNodes "[string repeat Q 1380](1)"}]
+    $doc delete
+    set result
+} {1}
+
+test xpath-5.34 {tcl var resolution in expr} {
+    set doc [dom parse {<doc><e att="1"/><e att="2"/><e att="3"/></doc>}]
+    set which 2
+    # Tcl var value is always seen as string by the xpath engine. Any
+    # non empty string is always true
+    set node [$doc selectNodes {/doc/e[$which]}]
+    set result [llength $node]
+    # If another xpath data type is needed, cast explicitly
+    set node [$doc selectNodes {/doc/e[number($which)]}]
+    lappend result [llength $node]
+    lappend result [$node @att]
+    set which ""
+    # Empty string is false, by xpath converting rules
+    set node [$doc selectNodes {/doc/e[$which]}]
+    lappend result [llength $node]
+    $doc delete
+    set result
+} {3 1 2 0}
+
+test xpath-5.35 {tcl var resolution in xpath expr} {
+    set doc [dom parse {<doc><e>1</e><e>2</e><e>3</e><e>4</e></doc>}]
+    set node [$doc documentElement] 
+    set i 2
+    set result [list]
+    lappend result [$node selectNodes -cache 1 {string(*[position()=$i])}]
+    set i 3
+    lappend result [$node selectNodes -cache 1 {string(*[position()=$i])}]
+    $doc delete
+    set result
+} {2 2}
+
+test xpath-5.36 {tcl var resolution in xpath expr} {
+    set doc [dom parse {<doc><e>1</e><e>2</e><e>3</e><e>4</e></doc>}]
+    set node [$doc documentElement] 
+    set i 2
+    set result [list]
+    lappend result [$node selectNodes {string(*[position()=$i])}]
+    set i 3
+    lappend result [$node selectNodes {string(*[position()=$i])}]
+    $doc delete
+    set result
+} {2 3}
+
+proc xpath-5.37 {node} {
+    set i 4
+    return [$node selectNodes -cache 1 {string(*[position()=$i])}]
+}
+test xpath-5.37 {tcl var resolution in xpath expr} {
+    set doc [dom parse {<doc><e>1</e><e>2</e><e>3</e><e>4</e></doc>}]
+    set node [$doc documentElement] 
+    set i 2
+    set result [list]
+    lappend result [$node selectNodes -cache 1 {string(*[position()=$i])}]
+    lappend result [xpath-5.37 $node]
+    set i 3
+    $doc delete
+    set result
+} {2 2}
+
+test xpath-5.38 {tcl var resolution in xpath expr} {
+    set doc [dom parse <doc/>]
+    set xpath "/doc"
+    for {set i 1} {$i <= 20} {incr i} {
+        set var$i $i
+        append xpath "/e\[position()=\$var$i\]"
+    }
+    set result [$doc selectNodes $xpath]
+    $doc delete
+} {}
+
+test xpath-5.39 {tcl var resolution in xpath expr} {
+    set xml {
+        <doc>
+        <e att="a" elm="1"/>
+        <e att="a" elm="2"/>
+        <e att="b" elm="3"/>
+        <e att="b" elm="4"/>
+        </doc>
+    }
+    set doc [dom parse $xml]
+    set attvalue "b"
+    set pos 2
+    set result [[$doc selectNodes {/doc/e[@att=$attvalue][position()=$pos]}] asXML -indent none]
+    $doc delete
+    set result
+} {<e att="b" elm="4"/>}
+
+test xpath-5.40 {tcl var resolution in xpath expr} {
+    set doc [dom parse {<doc><e>1</e><e>2</e><e>3</e><e>4</e></doc>}]
+    # What this test tests depend on NUM_STATIC_TOKENS. Which is 20 in
+    # the tcl core distribution at the time, this test was written.
+    unset -nocomplain a
+    for {set i 0} {$i < 25} {} {
+        set a($i) [incr i]
+    }
+    set a(25) 2
+    set xpath "string(/doc/e\[position()="
+    for {set i 0} {$i < 26} {incr i} {
+        append xpath "\$a("
+    }
+    append xpath 0
+    for {set i 0} {$i < 26} {incr i} {
+        append xpath ")"
+    }
+    append xpath "\])"
+    set result [$doc selectNodes $xpath]
+    lappend result [$doc selectNodes -cache 1 $xpath]
+    $doc delete
+    unset a
+    set result
+} {2 2}
+
+test xpath-5.41 {tcl var resolution in xpath expr} {
+    set doc [dom parse {<doc><e>1</e><e>2</e><e>3</e><e>4</e></doc>}]
+    # What this test tests depend on NUM_STATIC_TOKENS.
+    unset -nocomplain a
+    for {set i 0} {$i < 25} {} {
+        set a($i) [incr i]
+    }
+    set a(25) 2
+    set xpath "/doc"
+    for {set i 1} {$i <= 20} {incr i} {
+        set var$i $i
+        append xpath "/e\[position()=\$var$i\]"
+    }
+    append xpath "/e\[position()="
+    for {set i 0} {$i < 26} {incr i} {
+        append xpath "\$a("
+    }
+    append xpath 0
+    for {set i 0} {$i < 26} {incr i} {
+        append xpath ")"
+    }
+    append xpath "\]"
+    set result [$doc selectNodes $xpath]
+    append result [$doc selectNodes -cache 1 $xpath]
+    $doc delete
+    unset a
+    set result
+} ""
+
+test xpath-5.42 {tcl var resolution in xpath expr} {
+    set doc [dom parse {<doc><e>1</e><e>2</e><e>3</e><e>4</e></doc>}]
+    # What this test tests depend on NUM_STATIC_TOKENS.
+    unset -nocomplain a
+    for {set i 0} {$i < 25} {} {
+        set a($i) [incr i]
+    }
+    set a(25) 2
+    set xpath "/doc/e\[position()="
+    for {set i 0} {$i < 26} {incr i} {
+        append xpath "\$a("
+    }
+    append xpath 0
+    for {set i 0} {$i < 26} {incr i} {
+        append xpath ")"
+    }
+    append xpath "\]"
+    for {set i 1} {$i <= 20} {incr i} {
+        set var$i $i
+        append xpath "/e\[position()=\$var$i\]"
+    }
+    set result [$doc selectNodes $xpath]
+    append result [$doc selectNodes -cache 1 $xpath]
+    $doc delete
+    unset a
+    set result
+} ""
+
+test xpath-5.43 {XPath is commutative} {
+    set xml {
+<doc>
+  <e>
+    <ee>eins</ee>
+  </e>
+  <e>
+    <ee>zwei</ee>
+  </e>
+</doc>}
+    set doc [dom parse $xml]
+    set result [expr {[$doc selectNodes {doc/e[ee='zwei']}]
+                      == [$doc selectNodes {doc/e['zwei'=ee]}]}]
+    lappend result [llength [$doc selectNodes {doc/e[ee='zwei']}]]
+    lappend result [$doc selectNodes {string(doc/e[ee='zwei'])}]
+    $doc delete
+    set result
+} {1 1 zwei}
+
+test xpath-5.44 {Element name injected with tcl variable} {
+    set doc [dom parse -json {{"member name with spaces":"the value"}}]
+    set nodeName "member name with spaces"
+    set node [$doc selectNodes %nodeName]
+    set result [list]
+    lappend result [$node nodeName]
+    lappend result [$doc selectNodes string(%nodeName)]
+    set node [$doc selectNodes /%nodeName]
+    lappend result [$node nodeName]
+    $doc delete
+    set result
+} {{member name with spaces} {the value} {member name with spaces}}
+
+test xpath-5.45 {Element name injected with tcl variable} {
+    set doc [dom parse -json {{"a":{"with spaces":"the value"},"a":{"with spaces":"another value"}}}]
+    set nodeName "with spaces"
+    set node [$doc selectNodes {a[%nodeName='another value']}]
+    set result [list]
+    lappend result [$node nodeName]
+    lappend result [$doc selectNodes {string(a[%nodeName='another value'])}]
+    $doc delete
+    set result
+} {a {another value}}
+
+test xpath-5.46 {Element name injected with tcl variable - wrong xpath syntax} {
+    set doc [dom parse -json {{"a":{"with spaces":"the value"},"a":{"with spaces":"another value"}}}]
+    set result [catch {$doc selectNodes {a[b %nodeName='another value']}} errMsg]
+    lappend result $errMsg
+    $doc delete
+    set result
+} {1 {Predicate: Expected "RBRACKET" for 'a[b %nodeName='another value']' 
+
+Parsed symbols:
+     0 WCARDNAME        0 000000000     0  a
+     1 LBRACKET         0 000000000     1  
+     2 WCARDNAME        0 000000000     2  b
+-->  3 WCARDNAME        1 000000000    12  with spaces
+     4 EQUAL            0 000000000    13  
+     5 LITERAL          0 000000000    28  another value
+     6 RBRACKET         0 000000000    29  }}
+
+test xpath-5.47 {Element name injected with tcl variable} {
+    set doc [dom parse -json {{"a":{"":"the value"},"a":{"":"another value"}}}]
+    set nodeName ""
+    set node [$doc selectNodes {a[%nodeName='another value']}]
+    set result [list]
+    lappend result [$node nodeName]
+    lappend result [$doc selectNodes {string(a[%nodeName='another value'])}]
+    $doc delete
+    set result
+} {a {another value}}
+
+test xpath-5.48 {Element name injected with tcl variable} {
+    set doc [dom parse -json {{"a":{"a\u0001b":"the value"},"a":{"a\u0001b":"another value"}}}]
+    set nodeName "a\u0001b"
+    set node [$doc selectNodes {a[%nodeName='another value']}]
+    set result [list]
+    lappend result [$node nodeName]
+    lappend result [$doc selectNodes {string(a[%nodeName='another value'])}]
+    $doc delete
+    set result
+} {a {another value}}
+
+test xpath-5.49 {Element name injected with tcl variable} {
+    set doc [dom parse -json {{"a":{"a\u0000b":"the value"},"a":{"a\u0000b":"another value"}}}]
+    set nodeName "a\u0000b"
+    set node [$doc selectNodes {a[%nodeName='another value']}]
+    set result [list]
+    lappend result [$node nodeName]
+    lappend result [$doc selectNodes {string(a[%nodeName='another value'])}]
+    $doc delete
+    set result
+} {a {another value}}
+
+test xpath-5.50 {Element name injected with tcl variable} {
+    set doc [dom parse -json {{"a":"1","*":"2","c":"3"}}]
+    set nodeName "*"
+    set result [llength [$doc selectNodes %nodeName]]
+    $doc delete
+    set result
+} {1}
+
+test xpath-5.51 {Element name injected with tcl variable} {
+    set doc [dom parse -json {{"member name with spaces":"the value"}}]
+    set nodeName "member name with spaces"
+    set node [$doc selectNodes %nodeName]
+    set result [list]
+    lappend result [$node nodeName]
+    lappend result [$doc selectNodes string(%nodeName)]
+    set node [$doc selectNodes child::%nodeName]
+    lappend result [$node nodeName]
+    $doc delete
+    set result
+} {{member name with spaces} {the value} {member name with spaces}}
+
+test xpath-5.52 {Element name injected with tcl variable} {
+    set doc [dom parse -json {{"a:b":"value"}}]
+    set nodeName "a:b"
+    set result [$doc selectNodes string(%nodeName)]
+    $doc delete
+    set result
+} {value}
+
+test xpath-5.53 {Element name injected with tcl variable} {
+    set doc [dom parse -json {{"a:b":"value"}}]
+    set nodeName "a:b"
+    set result [$doc selectNodes string(child::%nodeName)]
+    $doc delete
+    set result
+} {value}
+
+test xpath-5.54 {Element name injected with tcl variable} {
+    set doc [dom parse -json {{"a:b":"value"}}]
+    set nodeName "a:b"
+    set result [$doc selectNodes string(descendant-or-self::%nodeName)]
+    $doc delete
+    set result
+} {value}
+
+test xpath-5.55 {Element name injected with tcl variable} {
+    set doc [dom parse <a><b/></a>]
+    set nodeName "a/b"
+    set result [llength [$doc selectNodes %nodeName]]
+    lappend result [llength [$doc selectNodes a/b]]
+    $doc delete
+    set result
+} {0 1}
+
+test xpath-5.56 {Element name injected with tcl variable} {
+    set doc [dom parse -json {{"a":{"a/b":"a/b"},"a":{"a":{"b":"b"}}}}]
+    set nodeName0 "a"
+    set nodeName1 "a/b"
+    set result [list]
+    lappend result [$doc selectNodes string(%nodeName0/%nodeName1)]
+    lappend result [$doc selectNodes string(a/a/b)]
+    $doc delete
+    set result
+} {a/b b}
+
+test xpath-5.57 {afl-fuzz found seg fault in reporting error in invalid expr} {
+    set doc [dom createDocument doc]
+    catch {$doc selectNodes /[string repeat 1 2500]}
+    catch {$doc selectNodes /[string repeat 1 250]}
+    $doc delete
+} {}
+
+test xpath-5.58 {afl-fuzz found seg fault in reporting error in invalid expr} {
+    set doc [dom createDocument doc]
+    catch {$doc selectNodes concat([string repeat 1 250],1,1)}
+    $doc delete
+} {}
+
+test xpath-5.59 {afl-fuzz found floating point exception in mod calulation} {
+    set doc [dom createDocument doc]
+    set result [list]
+    lappend result [$doc selectNodes "1111111111 mod -1"]
+    lappend result [$doc selectNodes "111111111111111111111111111111111111111 mod -1"]
+    $doc delete
+    set result
+} {0 NaN}
+
+test xpath-5.60 {afl-fuzz found floating point exception in mod calulation} {
+    set doc [dom createDocument doc]
+    set result [list]
+    for {set i 1} {$i < 20} {incr i} {
+        for {set j 1} {$j < 20} {incr j} {
+            set this [$doc selectNodes "$i mod $j"]
+            if {$this != ($i % $j)} {
+                lappend result [list $i $j $this [expr "$i % $j"]]
+            }
+        }
+    }
+    $doc delete
+    set result
+} {}
+
 set doc [dom parse {
 <root>
   <asub>asub2</asub>
@@ -741,7 +1344,7 @@ test xpath-6.1 {document order in modified DOM tree} {
     set result
 } {asub1 asub2 asub3 asub4 bsub1 bsub2 }
 
-$doc delete
+catch {$doc delete}
 
 
 set doc [dom parse {
@@ -803,6 +1406,121 @@ test xpath-7.6 {parent axis on /} {
     set result
 } {0 0 0}
 
+test xpath-7.7 {Document order in complexer // expressions} -setup {
+    set doc [dom parse {
+    <doc>
+    <a>
+        <b>1</b>
+        <a>
+            <b>11</b>
+        </a>
+        <b>2</b>
+    </a>
+    <a>
+        <a>
+            <b>22</b>
+        </a>
+        <b>3</b>
+        <b>4</b>
+        <a>
+            <b>33</b>
+        </a>
+    </a>
+</doc>}]} -body {
+    set result [list]
+    foreach node [$doc selectNodes //a/b] {
+        lappend result [$node selectNodes string()]
+    }
+    join $result " - "
+} -cleanup {
+    $doc delete
+} -result {1 - 11 - 2 - 22 - 3 - 4 - 33}
+
+test xpath-7.8 {Attribute node as context node of a lang() call} -setup {
+    set doc [dom parse <doc/>]
+} -body {
+    $doc selectNodes {/namespace::node()[lang('en')]}
+} -cleanup {
+    $doc delete
+} -result ""
+
+test xpath-7.9 {Attribute node as context node of an id() call} -setup {
+    set doc [dom parse {<doc foo="bar"/>}]
+} -body {
+    $doc selectNodes {doc/@foo[id(.)]}
+} -cleanup {
+    $doc delete
+} -result ""
+
+test xpath-7.10 {processing-instruction with literal argument} -setup {
+    set doc [dom parse {<h>
+        <?mypi whatever?>
+        <stuff>does not matter</stuff>
+        </h>
+    }]
+} -body {
+    $doc selectNodes //processing-instruction('dontexist')
+} -cleanup {
+    $doc delete
+} -result {}
+
+test xpath-7.11 {processing-instruction with literal argument} -setup {
+    set doc [dom parse {<h>
+        <?mypi whatever?>
+        <stuff>does not matter</stuff>
+        </h>
+    }]
+} -body {
+    [$doc selectNodes //processing-instruction('mypi')] asXML -indent none
+} -cleanup {
+    $doc delete
+} -result {<?mypi whatever?>}
+
+test xpath-7.12 {string value of processing-instruction} -setup {
+    set doc [dom parse {<h>
+        <?mypi whatever?>
+        <stuff>does not matter</stuff>
+        </h>
+    }]
+} -body {
+    $doc selectNodes string(//processing-instruction('mypi'))
+} -cleanup {
+    $doc delete
+} -result {whatever}
+
+test xpath-7.13 {string value of processing-instruction} -setup {
+    set doc [dom parse {<h>
+        <?mypi whatever  ?>
+        <stuff>does not matter</stuff>
+        </h>
+    }]
+} -body {
+    $doc selectNodes string(//processing-instruction('mypi'))
+} -cleanup {
+    $doc delete
+} -result "whatever  "
+
+test xpath-7.14 {local-name value of processing-instruction} -setup {
+    set doc [dom parse {<h>
+        <?mypi whatever  ?>
+        <stuff>does not matter</stuff>
+        </h>
+    }]
+} -body {
+    $doc selectNodes local-name(//processing-instruction('mypi'))
+} -cleanup {
+    $doc delete
+} -result {mypi}
+
+test xpath-7.15 {substring() with invalid third argument} {
+    set doc [dom parse {<doc><e1>foo</e1><e2/></doc>}]
+    set result [catch {
+        $doc selectNodes {substring("abcd", 1, string(/doc/e1) | /doc/e2)}
+    }]
+    $doc delete
+    set result
+} 1
+    
 # cleanup
 ::tcltest::cleanupTests
 return

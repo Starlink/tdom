@@ -1,4 +1,4 @@
-  <manpage id="expat" cat="cmd" title="expat">
+<manpage id="expat" cat="cmd" title="expat">
     <namesection>
       <name>expat</name>
       <desc>Creates an instance of an expat parser object</desc>
@@ -14,7 +14,7 @@
 -->
 
     <synopsis>
-      <syntax><cmd>package require tdom</cmd>
+      <syntax>package require tdom
 
 <cmd>expat</cmd> ?<m>parsername</m>? ?<m>-namespace</m>? ?<m>arg arg ..</m>
 
@@ -32,10 +32,12 @@ the associated structures in the document being parsed.  A start tag is an
 example of the kind of structures for which you may register a handler
 script.</p>
 
-<p>The parsers do not validate the XML document. They do parse the internal DTD
-and, at request, external DTD and external entities, if you resolve the
-identifier of the external entities with the -externalentitycommand script (see
-there).</p>
+<p>The parsers always check for XML well-formedness of the input (and
+report error, if the input isn't well-formed). They parse the internal
+DTD and, at request, external DTD and external entities, if you
+resolve the identifier of the external entities with the
+-externalentitycommand script (see there). If you use the -validateCmd
+option (see there), the input is additionally validated.</p>
 
 <p>Additionly, the Tcl extension code that implements this command provides an
 API for adding C level coded handlers. Up to now, there exists the parser
@@ -63,6 +65,22 @@ command. You can't enable (nor disable) namespace parsing with
         </optdef>
 
         <optdef>
+          <optname>-namespaceseparator</optname>
+          <optarg>char</optarg>
+
+          <desc><p>This option has only effect, if used together with
+          the option <m>-namespace</m>. If given, this option
+          determines the character inserted between namespace URI and
+          the local name, while reporting an XML element name to a
+          handler script. The default is the character ':'. The
+          value must be a one-character string less or equal to
+          \u00FF, preferably a 7-bit ASCII character or the empty
+          string. If the value is the empty string (as well, as if the
+          value is \x00) the namespace URI and the local name will be
+          concatenated without any separator.</p></desc>
+        </optdef>
+        
+        <optdef>
           <optname>-final</optname>
           <optarg>boolean</optarg>
 
@@ -82,6 +100,17 @@ end of input will generate an error.</p></desc>
         </optdef>
 
         <optdef>
+          <optname>-validateCmd</optname>
+          <optarg>&lt;tdom schema cmd&gt;</optarg>
+
+          <desc><p>This option expects the name of a tDOM schema
+          command. If this option is given, then the input is also
+          validated. If the schema command hasn't set a reportcmd then
+          the first validation error will stop further parsing (as a
+          well-formedness error).</p></desc>
+        </optdef>
+
+        <optdef>
           <optname>-baseurl</optname>
           <optarg>url</optarg>
 
@@ -89,6 +118,45 @@ end of input will generate an error.</p></desc>
 parser.</p></desc>
         </optdef>
 
+        <optdef>
+          <optname>-fastcall</optname>
+          <optarg>boolean</optarg>
+
+          <desc><p>By default this option is 0 (off). If this option
+          is on then any handler installed by the options
+          <m>-elementstartcommand</m>, <m>-elementendcommand</m> and
+          <m>-characterdatacommand</m> from this moment on is
+          installed in a way that calling it has lesser overhead as
+          usual. This option may be switched between callback hander
+          (re-)installion as desired.</p>
+
+          <p>However this has some requirenments. The handler proc has
+          to be defined before used as callback. If it is not then
+          the callback is installed as ususal. And the handler proc
+          must not be removed or re-defined as long as it is used as
+          callback. If this is done the programm probably will crash
+          but also may execute arbitrary code.</p>
+
+          <p>The callback handler installed while this option is on
+          will not be traced by executing them. </p></desc>
+        </optdef>
+
+        <optdef>
+          <optname>-keepTextStart</optname>
+          <optarg>boolean</optarg>
+
+          <desc><p>By default this option is 0 (off). If this option
+          is on then the position information of the start of a text
+          or CDATA node is keeped over collecting the sometimes by
+          expat delivered cdata pieces. With this option on the
+          position information returned by the parser in a
+          -characterdatacommand proc will be correct, otherwise not.
+          Called in all other handler code the parser always return
+          the correct position results, no matter what value this
+          option have. It is off by default because it is rarely
+          needed and saves a few cpu cyles this way.</p></desc>
+        </optdef>
+        
         <optdef>
           <optname>-elementstartcommand</optname>
           <optarg>script</optarg>
@@ -152,10 +220,9 @@ HandleEnd test
 the document, ie. text. The actual command consists of this option followed by
 one argument: the text.</p>
 
-<p>It is not guaranteed that character data will be passed to the application
-in a single call to this command. That is, the application should be prepared
-to receive multiple invocations of this callback with no intervening callbacks
-from other features.</p>
+<p>Other than with the C API of the expat parser it is guaranteed that
+character data will be passed to the application in a single call to
+this command.</p>
 
 <p>Example: </p>
 
@@ -551,17 +618,47 @@ default handler.</p>
 
         <optdef>
           <optname>-useForeignDTD</optname>
-          <optarg>&lt;boolen&gt;</optarg>
-          <desc>If &lt;boolen&gt; is true and the document does not have an
+          <optarg>&lt;boolean&gt;</optarg>
+          <desc>If &lt;boolean&gt; is true and the document does not have an
 external subset, the parser will call the -externalentitycommand script with
 empty values for the systemId and publicID arguments. This option must be set,
 before the first piece of data is parsed. Setting this option, after the
 parsing has started has no effect. The default is not to use a foreign DTD. The
-default is restored, after reseting the parser. Pleace notice, that a
+default is restored, after resetting the parser. Pleace notice, that a
 -paramentityparsing value of "never" (which is the default) suppresses any call
 to the -externalentitycommand script. Pleace notice, that, if the document also
 doesn't have an internal subset, the -startdoctypedeclcommand and
 enddoctypedeclcommand scripts, if set, are not called.</desc>
+        </optdef>
+
+        <optdef>
+            <optname>-billionLaughsAttackProtectionMaximumAmplification</optname>
+            <optarg>&lt;float&gt;</optarg>
+            <desc>This option together with
+            <m>-billionLaughsAttackProtectionActivationThreshold</m>
+            gives control over the parser limits that protects
+            against billion laugh attacks
+            (<url>https://en.wikipedia.org/wiki/Billion_laughs_attack</url>).
+            This option expects a float >= 1.0 as argument. You
+            should never need to use this option, because the
+            default value (100.0) should work for any real data.
+            If you ever need to increase this value for non-attack
+            payload, please report.</desc>
+        </optdef>
+    
+        <optdef>
+            <optname>-billionLaughsAttackProtectionActivationThreshold</optname>
+            <optarg>&lt;long&gt;</optarg>
+            <desc>This option together with
+            <m>-billionLaughsAttackProtectionMaximumAmplification</m>
+            gives control over the parser limits that protects
+            against billion laugh attacks
+            (<url>https://en.wikipedia.org/wiki/Billion_laughs_attack</url>).
+            This option expects a positiv integer as argument. You
+            should never need to use this option, because the
+            default value (8388608) should work for any real data.
+            If you ever need to increase this value for non-attack
+            payload, please report.</desc>
         </optdef>
 
       </optlist>
@@ -578,7 +675,7 @@ option, except <m>-namespace</m> can be set or modified with this method.</p></d
         </commanddef>
 
         <commanddef>
-          <command><cmd>parser</cmd> <method>cget <m>?-handlerset name? option</m></method></command>
+          <command><cmd>parser</cmd> <method>cget</method> <m>?-handlerset name? option</m></command>
 
           <desc><p>Return the current configuration value option for the
 parser.</p> 
@@ -588,11 +685,28 @@ named handler set is returned.</p>
         </commanddef>
 
         <commanddef>
-          <command><cmd>parser</cmd> <method>free</method></command>
+          <command><cmd>parser</cmd> <method>currentmarkup</method></command>
+
+          <desc><p>Returns the current markup as found in the XML, if
+          called from within one of its markup event handler script
+          (-elementstartcommand, -elementendcommand, -commentcommand
+          and -processinginstructioncommand). Otherwise it return the
+          empty string.</p></desc>
+        </commanddef>
+
+        <commanddef>
+          <command><cmd>parser</cmd> <method>delete</method></command>
 
           <desc><p>Deletes the parser and the parser command. A parser cannot
-be freed from within one of its handler callbacks (neither directly nor
+be deleted from within one of its handler callbacks (neither directly nor
 indirectly) and will raise a tcl error in this case.</p></desc>
+        </commanddef>
+
+        <commanddef>
+          <command><cmd>parser</cmd> <method>free</method></command>
+
+          <desc><p>Another name to call the method <m>delete</m>, see
+          there.</p></desc>
         </commanddef>
 
         <commanddef>
@@ -622,28 +736,44 @@ attributes list passed to the elementstartcommand.</p></desc>
                 <optname>-currentbytecount</optname>
 
                 <desc><p>Return the number of bytes in the current event.
-Returns 0 if the event is in an internal entity.</p></desc>
+                Returns 0 if the event is in an internal entity.</p>
+
+                <p>If you use this option consider if you may need the
+                parser option <m>-keepTextStart</m>.</p>
+                </desc>
               </optdef>
 
               <optdef>
                 <optname>-currentlinenumber</optname>
 
                 <desc><p> Returns the line number of the current parse
-location.</p></desc>
+                location.</p>
+
+                <p>If you use this option consider if you may need the
+                parser option <m>-keepTextStart</m>.</p>
+                </desc>
               </optdef>
 
               <optdef>
                 <optname>-currentcolumnnumber</optname>
 
-                <desc><p> Returns the column number of the current parse
-location.</p></desc>
+                <desc><p> Returns the column number of the current
+                parse location.</p>
+
+                <p>If you use this option consider if you may need the
+                parser option <m>-keepTextStart</m>.</p>
+                </desc>
               </optdef>
 
               <optdef>
                 <optname>-currentbyteindex</optname>
 
                 <desc><p> Returns the byte index of the current parse
-location.</p></desc>
+                location.</p>
+
+                <p>If you use this option consider if you may need the
+                parser option <m>-keepTextStart</m>.</p>
+                </desc>
               </optdef>
             </optlist>
 <p>Only one value may be requested at a time.</p>
@@ -674,7 +804,7 @@ the parser to be used and will raise an error in this case.</p></desc>
           <command><cmd>parser</cmd> <method>parsefile</method> <m>filename</m></command>
 
           <desc><p>Reads the XML data directly out of the file with the
-filename <m>filename</m> and parses that data. This is done with low level file
+filename <m>filename</m> and parses that data. This is done with low-level file
 operations. The XML data must be in US-ASCII, ISO-8859-1, UTF-8 or UTF-16
 encoding. If applicable, this is the fastest way, to parse XML data. This
 method cannot be used from within a callback (neither directly nor indirectly)
@@ -685,7 +815,7 @@ of the parser to be used and will raise an error in this case.</p></desc>
           <command><cmd>parser</cmd> <method>reset</method></command>
 
           <desc><p>Resets the parser in preparation for parsing another
-document. A parser cannot be reseted from within one of its handler callbacks
+document. A parser cannot be reset from within one of its handler callbacks
 (neither directly nor indirectly) and will raise a tcl error in this
 cases.</p></desc>
         </commanddef>
@@ -714,6 +844,9 @@ processing of the current element, and its children, ceases for every handler
 script out of this Tcl handler set and processing continues with the next
 (sibling) element. This does not influence any other handler set.</p>
 
+      <p>If a callback script returns a &quot;return&quot; error
+code then parsing is canceled altogether, but no error is raised.</p>
+
     </section>
 
     <seealso>
@@ -723,6 +856,8 @@ script out of this Tcl handler set and processing continues with the next
 
     <keywords>
       <keyword>SAX</keyword>
+      <keyword>push</keyword>
+      <keyword>pushparser</keyword>
     </keywords>
   </manpage>
 

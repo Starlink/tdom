@@ -5,7 +5,7 @@
 #
 #    dom-1.*:  createDocument, createDocumentNS
 #    dom-2.*:  parse
-#    dom-3.*:  isName, isNCName, isCharData, isPIName, isComment, isCDATA
+#    dom-3.*:  is* methods, clearString
 #    dom-4.*:  parse -useForeignDTD
 #    dom-5.*:  external entities
 #    dom-6.*:  use in slave interpreter
@@ -13,6 +13,11 @@
 #    dom-8.*:  createDocumentNode, documentNodes
 #    dom-9.*:  setObjectCommands
 #    dom-10.*: createNodeCmd
+#    dom-11.*: featureinfo
+#    dom-12.*: -feedbackAfter
+#    dom-13.*: -forest
+#    dom-14.*: command argument parsing
+#    dom-15.*: fromScriptContext
 #
 # Copyright (c) 2002, 2003, 2004 Rolf Ade.
 
@@ -20,11 +25,11 @@ source [file join [file dir [info script]] loadtdom.tcl]
 
 test dom-1.1 {createDocument with root node name not a XML Name} {
     list [catch {dom createDocument "root node"} msg] $msg
-} "1 {invalid root element name}"
+} "1 {Invalid root element name 'root node'}"
 
 test dom-1.2 {createDocument with root node name not a XML Name} {
     list [catch {dom createDocument "1root"} msg] $msg
-} "1 {invalid root element name}"
+} "1 {Invalid root element name '1root'}"
 
 test dom-1.3 {createDocument - root name us-ascii} {
     dom createDocument "root" doc 
@@ -72,19 +77,19 @@ test dom-1.8 {createDocumentNS - check the NS of the created root} {
 
 test dom-1.9 {createDocumentNS with root name not a NCName} {
     list [catch {dom createDocumentNS "http://foo.bar" "foo bar" doc} msg] $msg
-} "1 {invalid local name}"
+} "1 {Invalid root element name 'foo bar'}"
 
 test dom-1.10 {createDocumentNS with root name not a NCName} {
     list [catch {dom createDocumentNS "http://foo.bar" "a:b:c" doc} msg] $msg
-} "1 {invalid local name}"
+} "1 {Invalid root element name 'a:b:c'}"
 
 test dom-1.11 {createDocumentNS with root name not a NCName} {
     list [catch {dom createDocumentNS "http://foo.bar" "a b:b" doc} msg] $msg
-} "1 {invalid prefix name}"
+} "1 {Invalid root element name 'a b:b'}"
 
 test dom-1.12 {createDocumentNS with root name not a NCName} {
     list [catch {dom createDocumentNS "http://foo.bar" "a:a b" doc} msg] $msg
-} "1 {invalid local name}"
+} "1 {Invalid root element name 'a:a b'}"
 
 test dom-1.13 {createDocumentNS - check root name} {
     set doc [dom createDocumentNS "http://foo.bar" foo:root]
@@ -114,6 +119,82 @@ test dom-1.15 {createDocument - rename the doc cmd} {
     rename $doc fooCmd
     fooCmd delete
     expr {[llength [info commands]] == $nrOfCommands}
+} {1}
+
+test dom-1.16 {createDocumentNS - empty namespace, no prefix} {
+    dom createDocumentNS "" doc doc
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<doc/>}
+
+test dom-1.17 {createDocumentNS -  namespace, no prefix} {
+    dom createDocumentNS "uri" doc doc
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<doc xmlns="uri"/>}
+
+test dom-1.18 {createDocumentNS -  namespace, no prefix} {
+    dom createDocumentNS "uri" doc doc
+    set result [$doc selectNodes -namespaces {ns uri} count(/ns:doc)]
+    $doc delete
+    set result
+} 1
+
+test dom-1.19 {createDocumentNS - namespace, prefix} {
+    dom createDocumentNS "uri" n1:doc doc
+    set result [$doc selectNodes -namespaces {ns uri} count(/ns:doc)]
+    $doc delete
+    set result
+} 1
+
+test dom-1.20 {createDocumentNS - empty namespace, prefix} {
+    catch {dom createDocumentNS "" n1:doc doc} errMsg
+    set errMsg
+} {Missing URI in Namespace declaration}
+
+test dom-1.21 {Explicit delete of scoped doc with domDoc cmd} {} {
+    dom createDocument test doc
+    domDoc $doc delete
+    unset doc
+} {}    
+
+proc dom-1.22 {doc} {
+    $doc delete
+}
+test dom-1.22 {Explicit delete of scoped doc in proc call from scope} {} {
+    dom createDocument test doc
+    dom-1.22 $doc
+    unset doc
+} {}    
+
+test dom-1.23 {Explicit delete of scoped doc} {
+    dom createDocument test doc
+    $doc delete
+    unset doc
+} {}    
+
+test dom-1.24 {Explicit delete of scoped doc} {
+    dom createDocument test doc
+    set result [catch {set doc foo} errMsg]
+    lappend result $errMsg
+    $doc delete
+    unset doc
+    set result
+} {1 {can't set "doc": var is read-only}}
+
+test dom-1.25 {Doc var} {
+    dom parse <test/> doc
+    dom parse <test/> doc
+    unset doc
+} {}
+
+test dom-1.26 {Doc var} {
+    dom parse <test/> doc
+    set result [catch {$doc documentElement doc}]
+    unset doc
+    set result
 } {1}
 
 test dom-2.1 {Don't quash white space at start or end of non white space content} {
@@ -207,10 +288,10 @@ test dom-2.7 {parse method: syntax check} -setup {
     removeFile dom.xml
 } -result 0
 
-test dom-2.8 {parse method: bogus option} {
+test dom-2.8 {parse method: bogus option} -body {
     set result [catch {set doc [dom parse -bogusOption foo <root/>]} errMsg]
     lappend result $errMsg
-} {1 {bad option "-bogusOption": must be -keepEmpties, -simple, -html, -feedbackAfter, -channel, -baseurl, -externalentitycommand, -useForeignDTD, or -paramentityparsing}}
+} -match regexp -result {1 {bad option "-bogusOption": must be .*}}
 
 test dom-2.9 {parse method: bogus option} -setup {
     set xmlFile [makeFile {<root>    </root>} dom.xml]
@@ -222,7 +303,7 @@ test dom-2.9 {parse method: bogus option} -setup {
     lappend result $errMsg
 } -cleanup {
     removeFile dom.xml
-} -result {1 {bad option "-bogusOption": must be -keepEmpties, -simple, -html, -feedbackAfter, -channel, -baseurl, -externalentitycommand, -useForeignDTD, or -paramentityparsing}}
+} -match regexp -result {1 {bad option "-bogusOption": must be .*}}
 
 set dom_dtd "
     <!ELEMENT root EMPTY>
@@ -234,7 +315,7 @@ proc extRefResolver {base systemId publicId} {
     if {$publicId == "DOMCMDTEST"} {
         return [list string $base $dom_dtd]
     } else {
-        return [::tDOM::extRefHandler $base $systemId $publicId]
+        return [::tdom::extRefHandler $base $systemId $publicId]
     }
 }
 
@@ -331,7 +412,7 @@ test dom-2.17 {parse method: test reporting of error in external subset} {
     }]} errMsg]
     lappend result $errMsg
 } {1 {error "syntax error" in entity "dummysystemID" at line 1 character 20
-"<!ATTLIST root lang # <--Error-- FIXED "en">"}}
+"<!ATTLIST root lang # <--Error-- FIXED "en">", referenced at line 2 character 58}}
 
 test dom-2.18 {parse document with nodes before and after the documentElement} {
     set doc [dom parse {<!-- First comment -->
@@ -455,6 +536,231 @@ test dom-2.26 {Not well-formed input} {
     catch {dom parse {<xsl:transform       
         xmlns:xsl="http://www.w3.org/1999/XSL/Transform        
                    <http://www.w3.org/1999/XSL/Transform> "/>}}
+} 1
+
+test dom-2.27 {parse -ignorexmlns} {
+    set result [list]
+    set doc [dom parse {<doc xmlns="foo.bar"><child/></doc>}]
+    set root [$doc documentElement]
+    lappend result [$root localName]
+    lappend result [$root namespaceURI]
+    set child [$root firstChild]
+    lappend result [$child localName]
+    lappend result [$child namespaceURI]
+    lappend result [$doc selectNodes count(/doc/child)]
+    $doc delete
+    set doc [dom parse -ignorexmlns {<doc xmlns="foo.bar"><child/></doc>}]
+    set root [$doc documentElement]
+    lappend result [$root nodeName]
+    lappend result [$root namespaceURI]
+    set child [$root firstChild]
+    lappend result [$child nodeName]
+    lappend result [$child namespaceURI]
+    lappend result [$doc selectNodes count(/doc/child)]
+    $doc delete
+    set result
+} {doc foo.bar child foo.bar 0 doc {} child {} 1}
+
+test dom-2.28 {parse document with undeclared xml prefix} {
+    catch {dom parse {<doc><foo:e/></doc>}} errMsg
+    string range $errMsg 0 30
+} {Namespace prefix is not defined}
+
+test dom-2.29 {parse not well-formed document with undeclared xml prefix} {
+    catch {dom parse {<foo:e/>}} errMsg
+    string range $errMsg 0 30
+} {Namespace prefix is not defined}
+
+test dom-2.30 {parse document with undeclared xml prefix} {
+    catch {dom parse {<foo:e><a/></foo:e>}} errMsg
+    string range $errMsg 0 30
+} {Namespace prefix is not defined}
+
+proc dom-2.31 {base systemId publicId} {
+    switch $publicId {
+        "e1" {
+            # Not well-formed
+            set data "<foo:e/>"
+        }
+        default {
+            error "unknown public ID"
+        }
+    }
+    return [list "string" $base $data]
+}
+test dom-2.31 {parse document with undeclared xml prefix} {
+    catch {dom parse -externalentitycommand dom-2.31 \
+                {<!DOCTYPE doc [<!ENTITY e1 PUBLIC "e1" "e1.xml">]>
+                    <doc>&e1;</doc>}
+    } errMsg
+    string range $errMsg 0 30
+} {Namespace prefix is not defined}
+    
+test dom-2.32 {parse document with undeclared xml prefix and -ignorexmlns} {
+    set doc [dom parse -ignorexmlns {<foo:e><a/></foo:e>}]
+    set result [[$doc documentElement] nodeName]
+    $doc delete
+    set result
+} {foo:e}
+
+test dom-2.33 {end of options option} {
+    set doc [dom parse -json -- -0.123]
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} -0.123
+
+test dom-2.33.1 {JSON data starting with a dash (-)} {
+    set doc [dom parse -json -0.123]
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} -0.123
+
+test dom-2.33.2 {JSON data starting with a dash (-)} {
+    dom parse -json -0.123 doc
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} -0.123
+
+test dom-2.33.3 {JSON data starting with a dash (-)} {
+    dom parse -json -0.123 -0.123 
+    set result [${-0.123} asXML -indent none]
+    ${-0.123} delete
+    set result
+} -0.123
+
+test dom-2.34 {XML prefix declaration with empty namespace} {
+    catch {dom parse {<foo:doc xmlns:foo=""><e1/></foo:doc>}} errMsg
+    set errMsg
+} {Missing URI in Namespace declaration, referenced at line 1 character 22}
+
+test dom-2.35 {-keepCDATA} {
+    set doc [dom parse -keepCDATA {<doc>foo <![CDATA[test of & <bad> format]]> bar </doc>}]
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<doc>foo <![CDATA[test of & <bad> format]]> bar </doc>}
+
+test dom-2.36 {-keepCDATA} {
+    set doc [dom parse -keepCDATA {<doc>foo <![CDATA[test of & <bad> format]]> bar </doc>}]
+    set root [$doc documentElement]
+    set result [list]
+    foreach child [$root childNodes] {
+        lappend result [$child nodeType]
+    }
+    $doc delete
+    set result
+} {TEXT_NODE CDATA_SECTION_NODE TEXT_NODE}
+
+test dom-2.37 {-keepCDATA} {
+    set doc [dom parse -keepCDATA {<doc><e><![CDATA[one]]></e></doc>}]
+    set result [list]
+    foreach child [$doc selectNodes doc/e/node()] {
+        lappend result [$child nodeType]
+    }
+    $doc delete
+    set result
+} {CDATA_SECTION_NODE}
+
+test dom-2.38 {-keepCDATA} {
+    set doc [dom parse -keepCDATA {<doc><e><![CDATA[one]]><![CDATA[two]]></e></doc>}]
+    set result [list]
+    foreach child [$doc selectNodes doc/e/node()] {
+        lappend result [$child nodeType]
+    }
+    $doc delete
+    set result
+} {CDATA_SECTION_NODE CDATA_SECTION_NODE}
+
+test dom-2.39 {-keepCDATA} {
+    set doc [dom parse -keepCDATA {<doc><e><![CDATA[]]></e></doc>}]
+    set result [$doc selectNodes count(doc/e/node())]
+    $doc delete
+    set result
+} 0
+
+test dom-2.40 {-keepCDATA white space only CDATA section} {
+    set doc [dom parse -keepCDATA {<doc><e><![CDATA[
+    ]]></e></doc>}]
+    set result [$doc selectNodes count(doc/e/node())]
+    $doc delete
+    set result
+} 0
+
+test dom-2.41 {-keepCDATA and -keepEmpties} {
+    set doc [dom parse -keepCDATA -keepEmpties {<doc><e><![CDATA[]]></e></doc>}]
+    set result [$doc selectNodes count(doc/e/node())]
+    $doc delete
+    set result
+} 1
+
+test dom-2.42 {namespaces} {
+    set doc [dom parse {
+        <help><br xmlns:xsi="a"/><em xmlns:xsi="a">notes</em></help>
+    }]
+    $doc delete
+} {}
+
+test dom-2.43 {billion laughs attact proctection options} {
+    set result ""
+    foreach {option value} {
+        -billionLaughsAttackProtectionMaximumAmplification foo
+        -billionLaughsAttackProtectionMaximumAmplification 0
+        -billionLaughsAttackProtectionMaximumAmplification -2.0
+        -billionLaughsAttackProtectionMaximumAmplification 23
+        -billionLaughsAttackProtectionActivationThreshold bar
+        -billionLaughsAttackProtectionActivationThreshold 0
+        -billionLaughsAttackProtectionActivationThreshold -7
+        -billionLaughsAttackProtectionActivationThreshold 2000000000
+    } {
+        lappend result [catch {
+            set doc [dom parse $option $value <doc/>]
+        }]
+        if {![lindex $result end]} {
+            $doc delete
+        }
+    }
+    set result
+} {1 1 1 0 1 1 1 0}
+
+test dom-2.44 {attribute order and XML namespace declaration} {
+    set doc [dom parse -simple {
+        <doc foo="bar" grill="bar" xmlns:p="some" bar="bar" xmlns="url">foo</doc>
+    }]
+    set root [$doc documentElement]
+    set result [$root attributeNames]
+    $doc delete
+    set result
+} {xmlns:p xmlns foo grill bar}
+
+test dom-2.45 {attribute order and XML namespace declaration} {
+    set doc [dom parse {
+        <doc foo="bar" grill="bar" xmlns:p="some" bar="bar" xmlns="url"/>
+    }]
+    set root [$doc documentElement]
+    set result [$root attributeNames]
+    $doc delete
+    set result
+} {xmlns:p xmlns foo grill bar}
+
+test dom-2.46 {parse long string} {64bit Tcl9 longRunning largedata groklargedata} {
+    set str "<doc>[string repeat abc 1000000000]</doc>"
+    set doc [dom parse $str]
+    set result [string length [$doc selectNodes string(/doc)]]
+    lappend result [string length [$doc selectNodes substring(doc,2999999999)]]
+    lappend result [$doc selectNodes substring(doc,2999999995,3)]
+    $doc delete
+    set result
+} {3000000000 2 abc}
+
+test dom-2.47 {parse chunk ends in multbyte char} {
+    set str "<doc>[string repeat \u1D8B 3000]</doc>"
+    set doc [dom parse $str]
+    set new [$doc asXML -indent none]
+    $doc delete
+    expr {$str eq $new ? 1 : 0} 
 } 1
 
 test dom-3.1 {isName} {
@@ -605,7 +911,7 @@ set nameStartChars [lsort -command sortCmd \
 # Append stop char needed by the test code to work properly.
 lappend nameStartChars 0x10000
 
-test dom-3.8 {isName} {longRunning && need_i18n} {
+test dom-3.8 {isName} {longRunning} {
     set ind 0
     set nr 0
     while {$nr < 65536} {
@@ -641,7 +947,7 @@ set nameChars [lsort -command sortCmd \
 # Append stop char needed by the test code to work properly.
 lappend nameChars 0x10000
 
-test dom-3.9 {isName} {longRunning && need_i18n} {
+test dom-3.9 {isName} {longRunning} {
     set ind 0
     set nr 0
     while {$nr < 65536} {
@@ -752,7 +1058,7 @@ set XMLChars {
     0x9 0xA 0xD {0x20 0xD7FF} {0xE000 0xFFFD} {0x10000 0x10FFFF}
 }
 
-test dom-3.27 {isCharData} {longRunning && need_i18n} {
+test dom-3.27 {isCharData} {longRunning} {
     set ind 0
     set nr 1
     while {$nr < 65536} {
@@ -822,7 +1128,7 @@ test dom-3.37 {isCDATA} {
     dom isCDATA "valid: ]]> "
 } {0}
 
-test dom-3.38 {isCDATA} {need_i18n} {
+test dom-3.38 {isCDATA} {
     dom isCDATA "\ud7fa\ud7fb\ud7fc\ud7fd\ud7fe\ud7ff]]>"
 } {0}
 
@@ -839,18 +1145,111 @@ test dom-3.41 {isPIValue} {
 } {0}
 
 
+test dom-3.43 {clearString} {
+    set result [list]
+    foreach str {
+        \u0001
+        a\u0002
+        \u0003b
+        a\u0004b
+        a\u0004\u0005b
+        a\u0004c\u0005b
+        a\u0004d\u0005\u0006b
+        a\u0004d\u0005\uD800\uD801\uD802_foo_bar
+        \uD800\uD801\uD802_foo_bar_baz\uD802_didum\uDFFF
+        \uD800\uD801\uD802_foo_bar_baz\uD802_didum\uE000
+        \u0004\u0005\uDABC
+        abc
+        \u00e4\u0004b
+        \u00e4\u0004\u00f6
+    } {
+        lappend result [dom clearString $str]
+    }
+    set result
+} [list {} a b ab ab acb adb ad_foo_bar _foo_bar_baz_didum _foo_bar_baz_didum\uE000 {} abc \u00e4b  \u00e4\u00f6]
+
+test dom-3.44 {clearString -replace} {
+    set result [list]
+    foreach str {
+        \u0001
+        a\u0002
+        \u0003b
+        a\u0004b
+        a\u0004\u0005b
+        a\u0004c\u0005b
+        a\u0004d\u0005\u0006b
+        a\u0004d\u0005\uD800\uD801\uD802_foo_bar
+        \uD800\uD801\uD802_foo_bar_baz\uD802_didum\uDFFF
+        \uD800\uD801\uD802_foo_bar_baz\uD802_didum\uE000
+        \u0004\u0005\uDABC
+        abc
+        \u0004\u0005\u0001
+    } {
+        lappend result [dom clearString -replace $str]
+    }
+    set result
+} [list \ufffd a\ufffd \ufffdb a\ufffdb a\ufffd\ufffdb a\ufffdc\ufffdb a\ufffdd\ufffd\ufffdb a\ufffdd\ufffd\ufffd\ufffd\ufffd_foo_bar \ufffd\ufffd\ufffd_foo_bar_baz\ufffd_didum\ufffd \ufffd\ufffd\ufffd_foo_bar_baz\ufffd_didum\uE000 \ufffd\ufffd\ufffd abc \ufffd\ufffd\ufffd]
+
+test dom-3.45 {clearString -replace with replacement} {
+    set result [list]
+    foreach str {
+        \u0001
+        a\u0002
+        \u0003b
+        a\u0004b
+        a\u0004\u0005b
+        a\u0004c\u0005b
+        a\u0004d\u0005\u0006b
+        a\u0004d\u0005\uD800\uD801\uD802_foo_bar
+        \uD800\uD801\uD802_foo_bar_baz\uD802_didum\uDFFF
+        \uD800\uD801\uD802_foo_bar_baz\uD802_didum\uE000
+        \u0004\u0005\uDABC
+        abc
+        \u0004\u0005\u0001
+    } {
+        lappend result [dom clearString -replace some $str]
+    }
+    set result
+} [list some asome someb asomeb asomesomeb asomecsomeb asomedsomesomeb asomedsomesomesomesome_foo_bar somesomesome_foo_bar_bazsome_didumsome somesomesome_foo_bar_bazsome_didum\uE000 somesomesome abc somesomesome]
+
+test dom-3.46 {isHTML5CustomName} {
+    set result [list]
+    foreach str {
+        abc
+        ab-c
+        ab-C
+        -ab
+        \u00E4b-c
+        ab---c
+        ab-
+        ab-\u1d28
+        a\u00C4-b
+        aA-b
+        a\u00E4-b
+        0n-foo
+        A-b
+        font-face
+        m\u00B7-.
+        n-\uFDF0
+        o-\u3000
+    } {
+        lappend result [dom isHTML5CustomName $str]
+    }
+    set result
+} {0 1 0 0 0 1 1 1 1 0 1 0 0 0 1 1 0}
+
 test dom-4.1 {-useForeignDTD 0} {
     set doc [dom parse -useForeignDTD 0 {<root/>}]
     $doc delete
 } {}
 
 test dom-4.2 {-useForeignDTD 1 with document with internal subset} {need_uri} {
-    set baseURI file://[file join [pwd] [file dir [info script]] dom.test]
-    set ::tDOM::useForeignDTD "data/domCmd1.dtd"
+    set baseURI [tdom::baseURL [file join [pwd] [file dir [info script]] dom.test]]
+    set ::tdom::useForeignDTD "data/domCmd1.dtd"
     set doc [dom parse \
             -useForeignDTD 1 \
             -baseurl $baseURI \
-            -externalentitycommand ::tDOM::extRefHandler {
+            -externalentitycommand ::tdom::extRefHandler {
 <!DOCTYPE root [
     <!ATTLIST root fixed CDATA #FIXED "toThat">
 ]>
@@ -862,12 +1261,12 @@ test dom-4.2 {-useForeignDTD 1 with document with internal subset} {need_uri} {
 } {toThat}
 
 test dom-4.3 {-useForeignDTD 1 with document with internal subset} {need_uri} {
-    set baseURI file://[file join [pwd] [file dir [info script]] dom.test]
-    set ::tDOM::useForeignDTD "data/domCmd1.dtd"
+    set baseURI [tdom::baseURL [file join [pwd] [file dir [info script]] dom.test]]
+    set ::tdom::useForeignDTD "data/domCmd1.dtd"
     set doc [dom parse \
             -useForeignDTD 1 \
             -baseurl $baseURI \
-            -externalentitycommand ::tDOM::extRefHandler {
+            -externalentitycommand ::tdom::extRefHandler {
 <!DOCTYPE root [
     <!ATTLIST root fixed2 CDATA #FIXED "toThat">
 ]>
@@ -880,12 +1279,12 @@ test dom-4.3 {-useForeignDTD 1 with document with internal subset} {need_uri} {
 } {toThis toThat}
 
 test dom-4.4 {-useForeignDTD 1 with document without document declaration} {need_uri} {
-    set baseURI file://[file join [pwd] [file dir [info script]] dom.test]
-    set ::tDOM::useForeignDTD "data/domCmd1.dtd"
+    set baseURI [tdom::baseURL [file join [pwd] [file dir [info script]] dom.test]]
+    set ::tdom::useForeignDTD "data/domCmd1.dtd"
     set doc [dom parse \
             -useForeignDTD 1 \
             -baseurl $baseURI \
-            -externalentitycommand ::tDOM::extRefHandler <root/>]
+            -externalentitycommand ::tdom::extRefHandler <root/>]
     set root [$doc documentElement]
     set result [$root @fixed]
     $doc delete
@@ -893,12 +1292,12 @@ test dom-4.4 {-useForeignDTD 1 with document without document declaration} {need
 } {toThis}
 
 test dom-4.5 {-useForeignDTD 1 does not overwrite a given external subset} {need_uri} {
-    set baseURI file://[file join [pwd] [file dir [info script]] dom.test]
-    set ::tDOM::useForeignDTD "data/domCmd1.dtd"
+    set baseURI [tdom::baseURL [file join [pwd] [file dir [info script]] dom.test]]
+    set ::tdom::useForeignDTD "data/domCmd1.dtd"
     set doc [dom parse \
             -useForeignDTD 1 \
             -baseurl $baseURI \
-            -externalentitycommand ::tDOM::extRefHandler {
+            -externalentitycommand ::tdom::extRefHandler {
 <!DOCTYPE root SYSTEM "data/domCmd2.dtd">
 <root/>}]
     set root [$doc documentElement]
@@ -913,10 +1312,10 @@ test dom-4.6 {-useForeignDTD with nonboolean arg} {need_uri} {
 } {1 {expected boolean value but got "foo"}}
 
 test dom-5.1 {document with external subset} {need_uri} {
-    set baseURI file://[file join [pwd] [file dir [info script]] dom.test]
+    set baseURI [tdom::baseURL [file join [pwd] [file dir [info script]] dom.test]]
     set doc [dom parse \
             -baseurl $baseURI \
-            -externalentitycommand ::tDOM::extRefHandler {
+            -externalentitycommand ::tdom::extRefHandler {
 <!DOCTYPE root SYSTEM "data/domCmd2.dtd">
 <root/>}]
     set root [$doc documentElement]
@@ -941,9 +1340,215 @@ test dom-5.2 {-externalentitycommand} {
     set ::dom-5_2
 } {thisDoc}
 
+proc dom-5.3 {base systemId publicId} {
+    switch $publicId {
+        "e1" {
+            # Not well-formed
+            set data "<e,1/>"
+        }
+        default {
+            error "unknown public ID"
+        }
+    }
+    return [list "string" $base $data]
+}
+test dom-5.3 {-externalentitycommand - nested external entities} -body {
+    set result [catch {
+        dom parse -externalentitycommand dom-5.3 \
+            {<!DOCTYPE doc [
+                            <!ENTITY e1 PUBLIC "e1" "e1.xml">
+                            ]>
+                <doc>&e1;</doc>}
+    } msg]
+    list $result $msg
+} -result [list 1 {error "not well-formed (invalid token)" in entity "e1.xml" at line 1 character 2
+"<e, <--Error-- 1/>", referenced at line 4 character 21}]
+
+proc dom-5.4 {base systemId publicId} {
+    switch $publicId {
+        "e1" {
+            set data "<e1>&e2;</e1>"
+        }
+        "e2" {
+            set data "<e,2/>"
+        }
+        default {
+            error "unknown public ID"
+        }
+    }
+    return [list "string" $base $data]
+}
+test dom-5.4 {-externalentitycommand - nested external entities} -body {
+    set result [catch {
+        dom parse -externalentitycommand dom-5.4 \
+            {<!DOCTYPE doc [
+                            <!ENTITY e1 PUBLIC "e1" "e1.xml">
+                            <!ENTITY e2 PUBLIC "e2" "e2.xml">
+                            ]>
+                <doc>&e1;</doc>}
+    } msg]
+    list $result $msg
+} -result [list 1 {error "not well-formed (invalid token)" in entity "e2.xml" at line 1 character 2
+"<e, <--Error-- 2/>", referenced in entity "e1.xml" at line 1 character 4, referenced at line 5 character 21}]
+
+proc dom-5.5 {base systemId publicId} {
+    switch $publicId {
+        "e1" {
+            set data "<e1>&e2;</e1>"
+        }
+        "e2" {
+            set data "<e2>&e3;</e2>"
+        }
+        "e3" {
+            # Not well-formed
+            set data "<e,3/>"
+        }
+        default {
+            error "unknown public ID"
+        }
+    }
+    return [list "string" $base $data]
+}
+test dom-5.5 {-externalentitycommand - nested external entities} -body {
+    set result [catch {
+        dom parse -externalentitycommand dom-5.5 \
+            {<!DOCTYPE doc [
+                            <!ENTITY e1 PUBLIC "e1" "e1.xml">
+                            <!ENTITY e2 PUBLIC "e2" "e2.xml">
+                            <!ENTITY e3 PUBLIC "e3" "e3.xml">
+                            ]>
+                <doc>&e1;</doc>}
+    } msg]
+    list $result $msg
+} -result [list 1 {error "not well-formed (invalid token)" in entity "e3.xml" at line 1 character 2
+"<e, <--Error-- 3/>", referenced in entity "e2.xml" at line 1 character 4, referenced in entity "e1.xml" at line 1 character 4, referenced at line 6 character 21}]
+
+proc dom-5.6 {base systemId publicId} {
+    switch $publicId {
+        "e1" {
+            set data [open $::e1]
+        }
+        default {
+            error "unknown public ID"
+        }
+    }
+    lappend ::openChannels $data
+    return [list "channel" $base $data]
+}
+test dom-5.6 {-externalentitycommand - nested external entities} -setup {
+    set e1 [makeFile "<e,1/>" e1.xml]
+    set openChannels [list]
+} -body {
+    set result [catch {
+        dom parse -externalentitycommand dom-5.6 \
+            {<!DOCTYPE doc [
+                            <!ENTITY e1 PUBLIC "e1" "e1.xml">
+                            ]>
+                <doc>&e1;</doc>}
+    } msg]
+    list $result $msg
+} -cleanup {
+    foreach channel $openChannels {close $channel}
+    removeFile e1.xml
+} -result [list 1 {error "not well-formed (invalid token)" in entity "e1.xml" at line 1 character 2, referenced at line 4 character 21}]
+
+proc dom-5.7 {base systemId publicId} {
+    switch $publicId {
+        "e1" {
+            set data [open $::e1]
+        }
+        "e2" {
+            set data [open $::e2]
+        }
+        default {
+            error "unknown public ID"
+        }
+    }
+    lappend ::openChannels $data
+    return [list "channel" $base $data]
+}
+test dom-5.7 {-externalentitycommand - nested external entities} -setup {
+    set e1 [makeFile "<e1>&e2;</e1>" e1.xml]
+    set e2 [makeFile "<e,2/>" e2.xml]
+    set openChannels [list]
+} -body {
+    set result [catch {
+        dom parse -externalentitycommand dom-5.7 \
+            {<!DOCTYPE doc [
+                            <!ENTITY e1 PUBLIC "e1" "e1.xml">
+                            <!ENTITY e2 PUBLIC "e2" "e2.xml">
+                            ]>
+                <doc>&e1;</doc>}
+    } msg]
+    list $result $msg
+} -cleanup {
+    foreach channel $openChannels {close $channel}
+    removeFile e1.xml
+    removeFile e2.xml
+} -result [list 1 {error "not well-formed (invalid token)" in entity "e2.xml" at line 1 character 2, referenced in entity "e1.xml" at line 1 character 4, referenced at line 5 character 21}]
+
+proc dom-5.8 {base systemId publicId} {
+    switch $publicId {
+        "e1" {
+            set data [open $::e1]
+        }
+        "e2" {
+            set data [open $::e2]
+        }
+        "e3" {
+            set data [open $::e3]
+        }
+        default {
+            error "unknown public ID"
+        }
+    }
+    lappend ::openChannels $data
+    return [list "channel" $base $data]
+}
+test dom-5.8 {-externalentitycommand - nested external entities} -setup {
+    set e1 [makeFile "<e1>&e2;</e1>" e1.xml]
+    set e2 [makeFile "<e2>&e3;</e2>" e2.xml]
+    set e3 [makeFile "<e,3/>" e3.xml]
+    set openChannels [list]
+} -body {
+    set result [catch {
+        dom parse -externalentitycommand dom-5.8 \
+            {<!DOCTYPE doc [
+                            <!ENTITY e1 PUBLIC "e1" "e1.xml">
+                            <!ENTITY e2 PUBLIC "e2" "e2.xml">
+                            <!ENTITY e3 PUBLIC "e3" "e3.xml">
+                            ]>
+                <doc>&e1;</doc>}
+    } msg]
+    list $result $msg
+} -cleanup {
+    foreach channel $openChannels {close $channel}
+    removeFile e1.xml
+    removeFile e2.xml
+    removeFile e3.xml
+} -result [list 1 {error "not well-formed (invalid token)" in entity "e3.xml" at line 1 character 2, referenced in entity "e2.xml" at line 1 character 4, referenced in entity "e1.xml" at line 1 character 4, referenced at line 6 character 21}]
+
+test dom-5.9 {Wrong option after -externalentitycommand} -body {
+    set result [catch {dom parse -externalentitycommand ::tdom::extRefHandler \
+                           -useForeignDTD foo}]
+} -result 1
+
+proc dom-5.9 {args} {
+    return [list string "" {text<one>1</one><two>2</two>more text}]
+}
+
+test dom-5.9 {-externalentitycommand - external entity is a forest} {
+    set doc [dom parse -externalentitycommand dom-5.9 \
+                 {<!DOCTYPE doc [<!ENTITY e1 PUBLIC "e1" "e1.xml">]>
+                     <doc>&e1;</doc>}]
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<doc>text<one>1</one><two>2</two>more text</doc>}
+
 test dom-6.1 {use in slave interpreter} {
     set slave [interp create]
-    load {} tdom $slave
+    load {} Tdom $slave
     interp eval $slave {
         dom parse <root>foo</root> doc
         $doc documentElement root
@@ -953,7 +1558,7 @@ test dom-6.1 {use in slave interpreter} {
 
 test dom-6.2 {use in slave interpreter} {
     set slave [interp create]
-    load {} tdom $slave
+    load {} Tdom $slave
     interp eval $slave {
         set doc [dom parse <root>foo</root>]
         set root [$doc documentElement]
@@ -1130,6 +1735,63 @@ test dom-7.19 {setTextCheck and appendFromScript - setTextCheck state at create 
     lappend result $errMsg
 } [list 1 "Invalid text value 'foo\u0003bar'"]
 
+test dom-7.19 {setNameCheck / createDocument} {
+    dom setNameCheck 0
+    dom createDocument "foo bar" doc
+    set result [$doc asXML -indent none]
+    $doc delete
+    dom setNameCheck 1
+    set result
+} {<foo bar/>}
+
+test dom-7.20 {set*Check, setStoreLineColumn and setObjectCommands in child interp} {
+    set storedNameCheck [dom setNameCheck]
+    set storedTextCheck [dom setTextCheck]
+    set storedLineColumn [dom setStoreLineColumn]
+    set storedObjectCommands [dom setObjectCommands]
+    dom setNameCheck 1
+    dom setTextCheck 1
+    dom setStoreLineColumn 0
+    dom setObjectCommands command
+    interp create childinterp
+    load {} Tdom childinterp
+    childinterp eval {
+        dom setNameCheck 0
+        dom setTextCheck 0
+        dom setStoreLineColumn 1
+    }
+    set nrCommands [llength [info commands]]
+    set doc [dom parse {<doc>some</doc>}]
+    set result [expr {[llength [info commands]] - $nrCommands}]
+    lappend result [catch {$doc createElement "foo bar" node}]
+    lappend result [catch {$doc createTextNode "a\u0001z" textnode}]
+    lappend result [catch {[$doc documentElement] getLine}]
+    lappend result [catch {[$doc documentElement] getColumn}]
+    if {[catch {$doc delete}]} {
+        domDoc $doc delete
+    }
+    childinterp eval {
+        dom setObjectCommands token
+    }
+    dom setNameCheck $storedNameCheck
+    dom setTextCheck $storedTextCheck
+    dom setStoreLineColumn $storedLineColumn
+    dom setObjectCommands $storedObjectCommands
+    lappend result {*}[childinterp eval {
+        set nrCommands [llength [info commands]]
+        set doc [dom parse {<doc>some</doc>}]
+        set result [expr {[llength [info commands]] - $nrCommands}]
+        lappend result [catch {domDoc $doc createElement "foo bar" node}]
+        lappend result [catch {domDoc $doc createTextNode "a\u0001z" textnode}]
+        lappend result [catch {domNode [domDoc $doc documentElement] getLine}]
+        lappend result [catch {domNode [domDoc $doc documentElement] getColumn}]
+        domDoc $doc delete
+        set result
+    }]
+    interp delete childinterp
+    set result
+} {1 1 1 1 1 0 0 0 0 0}
+
 test dom-8.1 {createDocumentNode} {
     set result [catch {dom createDocumentNode foo bar}]
 } {1}
@@ -1183,6 +1845,189 @@ test dom-8.6 {createDocumentNode} {
     set result
 } {<root><child1/><child2/>some text<child3/></root>}
 
+test dom-8.7 {createDocumentNode} {
+    dom createDocumentNode docNode
+    dom createDocumentNode docNode
+    $docNode delete
+    set result ""
+} ""
+
+test dom-8.8 {createDocumentNode} {
+    dom createDocumentNode -jsonType ARRAY docNode
+    set result [$docNode jsonType]
+    $docNode delete
+    set result
+} ARRAY
+
+test dom-8.9 {createDocumentNode} {
+    set docNode [dom createDocumentNode -jsonType NUMBER]
+    set result [$docNode jsonType]
+    $docNode delete
+    set result
+} NUMBER
+
+test dom-8.10 {createDocumentNode} {
+    catch {dom createDocumentNode -foo NULL docNode} errMsg
+    set errMsg
+} {bad option "-foo": must be -jsonType}
+
+test dom-8.10 {createDocumentNode} {
+    catch {dom createDocumentNode -foo NULL docNode} errMsg
+    set errMsg
+} {bad option "-foo": must be -jsonType}
+
+test dom-8.11 {createDocumentNode} {
+    catch {dom createDocumentNode -jsonType FOO docNode} errMsg
+    set errMsg
+} {bad jsonType "FOO": must be NONE, ARRAY, OBJECT, NULL, TRUE, FALSE, STRING, NUMBER, or BOOLEAN}
+
+test dom-8.12 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set result [$docNode documentElement]
+    $docNode delete
+    set result
+} {}
+test dom-8.13 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set result [$docNode getElementsByTagName foo]
+    $docNode delete
+    set result
+} {}
+test dom-8.14 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set result [$docNode getElementsByTagNameNS http://bar.org foo]
+    $docNode delete
+    set result
+} {}
+test dom-8.15 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set newElement [$docNode createElement child]
+    set result [$newElement asXML -indent none]
+    $docNode delete
+    set result
+} {<child/>}
+test dom-8.16 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    $docNode delete
+} {}
+test dom-8.17 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set node [$docNode createCDATASection "<someText>"]
+    set result [$node asXML -indent none]
+    $docNode delete
+    set result
+} {<![CDATA[<someText>]]>}
+test dom-8.18 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set node [$docNode createTextNode "a&b"]
+    set result [$node asXML -indent none]
+    $docNode delete
+    set result
+} {a&amp;b}
+test dom-8.19 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set node [$docNode createComment "some comment"]
+    set result [$node asXML -indent none]
+    $docNode delete
+    set result
+} {<!--some comment-->}
+test dom-8.20 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set node [$docNode createProcessingInstruction foo bar]
+    set result [$node asXML -indent none]
+    $docNode delete
+    set result
+} {<?foo bar?>}
+test dom-8.21 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set node [$docNode createElementNS http://foo.org p:bar]
+    $docNode appendChild $node
+    set result [$docNode asXML -indent none]
+    $docNode delete
+    set result
+} {<p:bar xmlns:p="http://foo.org"/>}
+test dom-8.22 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set result [$docNode getDefaultOutputMethod]
+    $docNode delete
+    set result
+} {xml}
+test dom-8.23 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set result [$docNode asXML -indent none]
+    $docNode delete
+    set result
+} {}
+test dom-8.24 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set result [$docNode asHTML]
+    $docNode delete
+    set result
+} {}
+test dom-8.25 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set identityTransformation [dom parse {<xsl:stylesheet version="1.0"
+ xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+<xsl:template match="@*|node()">
+  <xsl:copy>
+    <xsl:apply-templates select="@*|node()"/>
+  </xsl:copy>
+</xsl:template>
+    </xsl:stylesheet>}]
+    set resultdoc [$docNode xslt $identityTransformation]
+    set result [$resultdoc asXML -indent none]
+    $resultdoc delete
+    $identityTransformation delete
+    $docNode delete
+    set result
+} {}
+test dom-8.26 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set result ""
+    lappend result [$docNode publicId]
+    $docNode publicId data
+    lappend result [$docNode publicId]
+    $docNode delete
+    set result
+} {{} data}
+test dom-8.27 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set result ""
+    lappend result [$docNode systemId]
+    $docNode systemId data
+    lappend result [$docNode systemId]
+    $docNode delete
+    set result
+} {{} data}
+test dom-8.28 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set result ""
+    lappend result [$docNode internalSubset]
+    $docNode internalSubset data
+    lappend result [$docNode internalSubset]
+    $docNode delete
+    set result
+} {{} data}
+test dom-8.29 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set result [catch {$docNode toXSLTcmd}]
+    $docNode delete
+    set result
+} {1}
+test dom-8.30 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    set result [$docNode asText]
+    $docNode delete
+    set result
+} {}
+test dom-8.31 {createDocumentNode - method check} {
+    set docNode [dom createDocumentNode]
+    $docNode normalize
+    set result [$docNode asXML -indent none]
+    $docNode delete
+    set result
+} {}
+
 test dom-9.1 {setObjectCommands} {
     dom setObjectCommands
 } {automatic}
@@ -1224,9 +2069,20 @@ test dom-9.5 {setObjectCommands} {
     set docCmd [domNode $root ownerDocument]
     lappend result [expr {$nrOfCmds + 1 == [llength [info commands]]}]
     $docCmd delete
+    dom setObjectCommands automatic
     set result
 } {1 1}
 
+test dom-9.6 {node token with result var argument} {
+    dom setObjectCommands token
+    set doc [dom parse <root><child1/><child2/></root>]
+    domDoc $doc documentElement var
+    domNode $var firstChild var
+    domNode $var nextSibling var
+    domDoc $doc delete
+    dom setObjectCommands automatic
+} {automatic}
+    
 catch {namespace delete nodeCmds}
 
 namespace eval nodeCmds {
@@ -1237,11 +2093,12 @@ namespace eval nodeCmds {
     dom createNodeCmd cdataNode   cdata
     dom createNodeCmd piNode      pi
     dom createNodeCmd parserNode  parser
+    dom createNodeCmd -tagName foo elementNode bar
 }
 
 test dom-10.1 {createNodeCmd} {
     llength [info commands nodeCmds::*]
-} {7}
+} {8}
 
 namespace eval nodeCmds {
     rename e1 {}
@@ -1251,6 +2108,7 @@ namespace eval nodeCmds {
     rename cdata {}
     rename pi {}
     rename parser {}
+    rename bar {}
 }
 
 test dom-10.2 {createNodeCmd} {
@@ -1296,7 +2154,382 @@ test dom-10.5 {node creating command called outside domNode context} {
     lappend result $errMsg
 } {{<docRoot><e1>Some text</e1></docRoot>} 1 {called outside domNode context}}
 
+namespace eval nodeCmds {
+    dom createNodeCmd -tagName foo elementNode bar
+}
+test dom-10.6 {createNodeCmd - option -tagName} {
+    set doc [dom createDocumentNode]
+    $doc appendFromScript {
+        nodeCmds::bar {}
+    }
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<foo/>}
+
 namespace delete nodeCmds
+
+test dom-11.1 {featureinfo - expatversion} -body {
+    dom featureinfo expatversion
+} -match regexp -result {expat_.*}
+
+test dom-11.2 {featureinfo - invalid arg} -body {
+    catch {dom featureinfo foo} errMsg
+} -result 1
+
+test dom-11.3 {featureinfo - expatmajorversion} -body {
+    dom featureinfo expatmajorversion
+} -match regexp -result {(1|2)}
+
+test dom-11.4 {featureinfo - dtd} -body {
+    dom featureinfo dtd
+} -match regexp -result {(0|1)}
+
+test dom-11.5 {featureinfo - jsonmaxnesting} {
+    dom featureinfo jsonmaxnesting
+} 2000
+
+test dom-11.6 {featureinfo - versionhash} {
+    regexp {^[0-9a-fA-F]+$} [dom featureinfo versionhash]
+} 1
+
+proc ::dom::domParseFeedback {} {
+    return -code break
+}
+test dom-12.1 {-feedbackAfter -- cmd returns TCL_BREAK} -body {
+    dom parse -feedbackAfter 1 {<doc><e1/><e1/><e1/></doc>}
+} -result ""
+
+proc ::dom::domParseFeedback {} {
+    error "Error in feedback cmd."
+}
+test dom-12.2 {-feedbackAfter -- cmd returns TCL_ERROR} -body {
+    set result [catch {
+        dom parse -feedbackAfter 1 {<doc><e1/><e1/><e1/></doc>}
+    } msg]
+    list $result $msg
+} -result [list 1 "Error in feedback cmd."]
+
+proc ::dom::domParseFeedback {} {
+    # Update progess dialog, check for cancel etc.
+    return
+}
+test dom-12.3 {-feedbackAfter} -body {
+    set doc [dom parse -feedbackAfter 1 {<doc><e1/><e1/><e1/></doc>}]
+    $doc selectNodes count(//*)
+} -result 4
+test dom-12.4 {-feedbackAfter and -channel} -setup {
+    set xmlFile [makeFile {<doc><e1/><e1/><e1/></doc>} dom.xml]
+} -body {
+    set fd [open $xmlFile]
+    set doc [dom parse -channel $fd -feedbackAfter 1]
+    close $fd
+    $doc selectNodes count(//*)
+} -cleanup {
+    removeFile dom.xml
+} -result 4
+proc extRefResolver-12.5 {base systemId publicId} {
+    switch $publicId {
+        "a" {
+            set data "<e1/>"
+        }
+        "b" {
+            set data "<e1/><e1/>"
+        }
+        default {
+            error "unknown public ID"
+        }
+    }
+    return [list "string" $base $data]
+}
+test dom-12.5 {-feedbackAfter and external entities} -body {
+    set doc [dom parse -externalentitycommand extRefResolver-12.5 \
+                 -feedbackAfter 1 {
+                     <!DOCTYPE doc [
+                                    <!ENTITY a PUBLIC "a" "a.xml">
+                                    <!ENTITY b PUBLIC "b" "b.xml">
+                                    ]>
+                     <doc>&a;&b;</doc>}]
+    $doc selectNodes count(//*)
+} -result 4
+
+set cancel 0
+proc extRefResolver-12.6 {base systemId publicId} {
+    global cancel
+    switch $publicId {
+        "a" {
+            set cancel 1
+            set data "<e1/><e1/>"
+        }
+        "b" {
+            set data "<e1/>"
+        }
+        default {
+            error "unknown public ID"
+        }
+    }
+    return [list "string" $base $data]
+}
+proc ::dom::domParseFeedback {} {
+    global cancel
+    if {$cancel} {
+        return -code break
+    }
+}
+test dom-12.6 {-feedbackAfter and external entities, with cancel} -body {
+    dom parse -externalentitycommand extRefResolver-12.6 \
+        -feedbackAfter 1 {
+            <!DOCTYPE doc [
+                           <!ENTITY a PUBLIC "a" "a.xml">
+                           <!ENTITY b PUBLIC "b" "b.xml">
+                          ]>
+            <doc>&a;&b;</doc>}
+} -result ""
+proc ::dom::domParseFeedback {} {
+    global cancel
+    if {$cancel} {
+        error "Error in feedback cmd."
+    }
+}
+test dom-12.7 {-feedbackAfter and external entities, with error} -body {
+    set result [catch {dom parse -externalentitycommand extRefResolver-12.6 \
+                           -feedbackAfter 1 {
+                               <!DOCTYPE doc [
+                                              <!ENTITY a PUBLIC "a" "a.xml">
+                                              <!ENTITY b PUBLIC "b" "b.xml">
+                                             ]>
+                               <doc>&a;&b;</doc>}} msg]
+    list $result $msg
+} -result [list 1 "Error in feedback cmd."]
+
+test dom-12.8 {-feedbackAfter without -feedbackcmd} -setup {
+    catch {rename ::dom::domParseFeedback ""}
+} -body {
+    set result [catch {dom parse -feedbackAfter 100 <doc/>} msg]
+    list $result $msg
+} -result {1 {If -feedbackAfter is used, -feedbackcmd must also be used.}}
+
+proc feedbackcmd-12.9 {} {
+    return -code break
+}
+test dom-12.9 {-feedbackAfter with -feedbackcmd -- cmd returns TCL_BREAK} -body {
+    dom parse -feedbackAfter 1 -feedbackcmd feedbackcmd-12.9 \
+        {<doc><e1/><e1/><e1/></doc>}
+} -result ""
+
+proc feedbackcmd-12.10 {} {
+    error "Error in feedback cmd."
+}
+test dom-12.10 {-feedbackAfter with -feedbackcmd -- cmd returns TCL_ERROR} -body {
+    set result [catch {
+        dom parse -feedbackAfter 1 -feedbackcmd feedbackcmd-12.10 \
+            {<doc><e1/><e1/><e1/></doc>}
+    } msg]
+    list $result $msg
+} -result [list 1 "Error in feedback cmd."]
+
+proc feedbackcmd-12.11 {} {
+    # Update progess dialog, check for cancel etc.
+    return
+}
+test dom-12.11 {-feedbackAfter with -feedbackcmd} -body {
+    set doc [dom parse -feedbackAfter 1 -feedbackcmd feedbackcmd-12.11 \
+                 {<doc><e1/><e1/><e1/></doc>}]
+    $doc selectNodes count(//*)
+} -result 4
+test dom-12.12 {-feedbackAfter with -feedbackcmd and -channel} -setup {
+    set xmlFile [makeFile {<doc><e1/><e1/><e1/></doc>} dom.xml]
+} -body {
+    set fd [open $xmlFile]
+    set doc [dom parse -channel $fd -feedbackAfter 1 \
+                 -feedbackcmd feedbackcmd-12.11]
+    close $fd
+    $doc selectNodes count(//*)
+} -cleanup {
+    removeFile dom.xml
+} -result 4
+test dom-12.13 {-feedbackAfter with -feedbackcmd and external entities} -body {
+    set doc [dom parse -externalentitycommand extRefResolver-12.5 \
+                 -feedbackcmd feedbackcmd-12.11 \
+                 -feedbackAfter 1 {
+                     <!DOCTYPE doc [
+                                    <!ENTITY a PUBLIC "a" "a.xml">
+                                    <!ENTITY b PUBLIC "b" "b.xml">
+                                    ]>
+                     <doc>&a;&b;</doc>}]
+    $doc selectNodes count(//*)
+} -result 4
+
+set cancel 0
+proc feedbackcmd-12.14 {} {
+    global cancel
+    if {$cancel} {
+        return -code break
+    }
+}
+test dom-12.14 {-feedbackAfter with -feedbackcmd and external entities, with cancel} -body {
+    dom parse -externalentitycommand extRefResolver-12.6 \
+        -feedbackcmd feedbackcmd-12.14 \
+        -feedbackAfter 1 {
+            <!DOCTYPE doc [
+                           <!ENTITY a PUBLIC "a" "a.xml">
+                           <!ENTITY b PUBLIC "b" "b.xml">
+                          ]>
+            <doc>&a;&b;</doc>}
+} -result ""
+set cancel 0
+proc feedbackcmd-12.15 {} {
+    global cancel
+    if {$cancel} {
+        error "Error in feedback cmd."
+    }
+}
+test dom-12.15 {-feedbackAfter with -feedbackcmd and external entities, with error} -body {
+    set result [catch {dom parse -externalentitycommand extRefResolver-12.6 \
+                           -feedbackcmd feedbackcmd-12.15 \
+                           -feedbackAfter 1 {
+                               <!DOCTYPE doc [
+                                              <!ENTITY a PUBLIC "a" "a.xml">
+                                              <!ENTITY b PUBLIC "b" "b.xml">
+                                             ]>
+                               <doc>&a;&b;</doc>}} msg]
+    list $result $msg
+} -result [list 1 "Error in feedback cmd."]
+proc feedbackcmd-12.16 {} {
+    incr ::feedbackcmd-12.16
+}
+test dom-12.16 {-feedbackcmd setting interp result w/ invalid XML} -body {
+    set ::feedbackcmd-12.16 0
+    set result [catch {dom parse -feedbackcmd feedbackcmd-12.16 \
+                           -feedbackAfter 1 {<doc><e1/><e1/><e1></doc}} msg]
+    list $result $msg
+} -result [list 1 {error "unclosed token" at line 1 character 19
+"<doc><e1/><e1/><e1>< <--Error-- /doc"}]
+
+test dom-13.1 {-forest} -body {
+    dom parse -forest {<one>1</one><two>2</two>} doc
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} -result {<one>1</one><two>2</two>}
+
+test dom-13.2 {-forest} -body {
+    catch {dom parse -forest {<one>1</one><two>2}}
+} -result {1}
+
+test dom-13.3 {-forest} -body {
+    dom parse -forest {<one>1</one><two>2</two>some text} doc
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} -result {<one>1</one><two>2</two>some text}
+
+test dom-13.4 {-forest -channel} -setup {
+    set xmlfile [makeFile {<one>1</one><two>2</two>} dom.xml]
+} -body {
+    set fd [open $xmlfile]
+    set doc [dom parse -channel $fd -forest]
+    close $fd
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} -cleanup {
+    removeFile dom.xml
+} -result {<one>1</one><two>2</two>}
+
+test dom-13.5 {-forest -channel} -setup {
+    set xmlfile [makeFile {<one>1</one><two>2} dom.xml]
+} -body {
+    set fd [open $xmlfile]
+    set result [catch {set doc [dom parse -channel $fd -forest]} errMsg]
+    close $fd
+    list $result $errMsg
+} -cleanup {
+    removeFile dom.xml
+} -result {1 {error "asynchronous entity" at line 2 character 0}}
+
+test dom-13.6 {-forest -channel} -setup {
+    # makeFile appends a newline at end
+    set xmlfile [makeFile {<one>1</one><two>2</two>some text} dom.xml]
+} -body {
+    set fd [open $xmlfile]
+    set doc [dom parse -channel $fd -forest]
+    close $fd
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} -cleanup {
+    removeFile dom.xml
+} -result {<one>1</one><two>2</two>some text
+}
+
+test dom-13.7 {-forest} -body {
+    catch {dom parse -forest {<one>1</one><two>2<two></notopen>}}
+} -result {1}
+
+test dom-13.8 {-forest} {
+    set xml {<one><two></one>}
+    catch {dom parse $xml} errMsg1
+    catch {dom parse -forest $xml} errMsg2
+    expr {$errMsg1 eq $errMsg2}
+} {1}
+
+test dom-13.9 {-forest} {
+    catch {dom parse -forest {<one></two></one><one></two></one></wrong>}}
+} 1
+
+test dom-13.10 {-forest} {
+    set xml {<div>something</div><div>something else</div>}
+    set doc [dom parse -forest $xml]
+    set result ""
+    foreach child [$doc selectNodes /*] {
+        lappend result [$child parentNode]
+    }
+    $doc delete
+    set result
+} {{} {}}
+
+test dom-14.1 {called without arguments} {
+    set result [catch {dom} errMsg]
+    lappend result $errMsg
+} {1 {wrong # args: should be "dom subcommand ?arg ...?"}}
+
+test dom-14.2 {wrong subcommand} -body {
+    catch {dom invalid-method} errMsg
+    set errMsg
+} -match glob -result {bad method "invalid-method": must be *}
+
+test dom-14.3 {Too less arguments to method parse} {
+    catch {dom parse} errMsg
+    set errMsg
+} {wrong # args: should be "parse ?options? ?data? ?objvar?"}
+
+test dom-15.1 {fromScriptContext} {
+    dom createDocument doc doc
+    set root [$doc documentElement]
+    $root appendFromScript {
+        set parent [dom fromScriptContext]
+    }
+    $doc delete
+    expr {$root == $parent}
+} 1
+
+test dom-15.2 {fromScriptContext} {
+    dom createDocument doc doc
+    set root [$doc documentElement]
+    namespace eval nodeCmds {
+        dom createNodeCmd elementNode e1
+    }
+    $root appendFromScript {
+        set parent [dom fromScriptContext]
+        nodeCmds::e1 {
+            set ::e1 [dom fromScriptContext]
+        }
+    }
+    set result [expr {$root == $parent && [$root firstChild] == $e1}]
+    $doc delete
+    set result
+} 1
 
 # cleanup
 ::tcltest::cleanupTests

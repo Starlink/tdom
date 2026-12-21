@@ -57,7 +57,7 @@ nodes.</desc>
 
       <commanddef>
         <command><method>nodeValue</method> <m>?newValue?</m></command>
-        <desc>Returns the value of that node object. This is the the text or
+        <desc>Returns the value of that node object. This is the text or
 the data for element nodes of type TEXT_NODE, COMMENT_NODE,
 PROCESSING_INSTRUCTION_NODE or CDATA_SECTION_NODE). Otherwise it is empty. If
 the node is a TEXT_NODE, COMMENT_NODE or PROCESSING_INSTRUCTION_NODE and the
@@ -68,7 +68,7 @@ value.</desc>
 
       <commanddef>
         <command><method>hasChildNodes</method></command>
-        <desc>Returns 1 if the has children. Otherwise 0 is returned.</desc>
+        <desc>Returns 1 if the node has children. Otherwise 0 is returned.</desc>
       </commanddef>
 
       <commanddef>
@@ -88,7 +88,7 @@ the node in the sense of the DOM recommendation. This nodeList object is
 &quot;live&quot; in the sense that, for instance, changes to the children of
 the node object that it was created from are immediately reflected in the nodes
 returned by the NodeList accessors; it is not a static snapshot of the content
-of the node. The both accessors know by the nodeList object are &quot;item
+of the node. The two accessors known by the nodeList object are &quot;item
 &lt;index&gt;&quot;, which returns the indexth item in the collection, and
 &quot;length&quot;, which returns the number of nodes in the list.</desc>
       </commanddef>
@@ -105,13 +105,13 @@ of the node. The both accessors know by the nodeList object are &quot;item
       
       <commanddef>
         <command><method>nextSibling</method>  <variable>?objVar?</variable></command>
-        <desc>Returns the next sibling relativ to the current node as a node
+        <desc>Returns the next sibling relative to the current node as a node
 object.</desc>
       </commanddef>
 
       <commanddef>
         <command><method>previousSibling</method> <variable>?objVar?</variable></command>
-        <desc>Returns the next sibling relativ to the current node as a node
+        <desc>Returns the next sibling relative to the current node as a node
 object.</desc>
       </commanddef>
 
@@ -130,8 +130,8 @@ matching (glob style) <m>localname</m> and having the given namespace
 
       <commanddef>
         <command><method>getElementById</method> <m>id</m></command>
-        <desc>Returns the node having a id attribute with value
-<m>id</m> or the emtpy string, if no node has an id attribute with that value.</desc>
+        <desc>Returns the node having an id attribute with value
+<m>id</m> or the empty string if no node has an id attribute with that value.</desc>
       </commanddef>
 
       <commanddef>
@@ -142,7 +142,7 @@ matching (glob style) <m>localname</m> and having the given namespace
 
       <commanddef>
         <command><method>getAttribute</method> <m>attributeName  ?defaultValue?</m></command>
-        <desc>Returns the value of the attribute <m>attributeName</m>. If
+        <desc>Returns the value of the attribute <m>attributeName</m>. If the
 attribute is not available <m>defaultValue</m> is returned.</desc>
       </commanddef>
 
@@ -150,10 +150,11 @@ attribute is not available <m>defaultValue</m> is returned.</desc>
         <command><method>setAttribute</method> <m>attributeName newValue 
 ?attributeName newValue ...?</m></command>
         <desc>Sets the value for one or more attributes. Every
-<m>attributeName</m> is set to the corresponding <m>newValue</m>. If there
-isn't an attribute for one or more of the <m>attributeName</m> this will
-create that attribute.</desc>
-
+        <m>attributeName</m> is set to the corresponding
+        <m>newValue</m>. If there isn't an attribute for one or more
+        of the <m>attributeName</m>, this will create that attribute.
+        It is not recommended to set attributes that look like XML
+        namespace declarations.</desc>
       </commanddef>
 
       <commanddef>
@@ -182,7 +183,7 @@ that attribute the <m>defaultValue</m> is returned.</desc>
         <desc><p>Sets the value for one or more full qualified
 attributes. Every attribute <m>qualifiedName</m> with the namespace URI
 <m>uri</m> will be set to <m>newValue</m>. This will create a new attribute, if
-it wasn't avialble before. If you want to set an attribute within a namespace
+it wasn't available before. If you want to set an attribute within a namespace
 you must specify the attribute name with prefix, even if you want to set an
 already existing attribute to a new value. While searching, if the attribute
 already exists, only the given <m>uri</m> and the localname of the
@@ -190,23 +191,15 @@ already exists, only the given <m>uri</m> and the localname of the
 
         <example>$node setAttributeNS "http://some.uri.com/wow" prefix:attr1 attrValue</example>
 
-<p>If the uri is the empty string and the attribute name hasn't a prefix, this
-method has the same effect as the method <b>setAttribute</b>.</p>
+<p>If the uri is the empty string and the attribute name has no
+prefix, this method has the same effect as the method
+<b>setAttribute</b>.</p>
 
         <example>$node setAttributeNS "" attri "some Value"</example>
 
-<p>XML namespace nodes are not in any namespace. Set them this way:</p>
-
-        <example>$node setAttributeNS "" xmlns:myprefix "myNamespaceURI"
-$node setAttributeNS "" xmlns "newDefaultNamespace"</example>
-
-<p>If your <m>qualifiedName</m> has the prefix "xml" and you give the empty
-string as <m>uri</m>, the namespace of the attribute defaults to
-"http://www.w3.org/XML/1998/namespace", as the DOM 2 recommendation
-requests. With the exceptions of the special prefixes "xmlns" and "xml" you
-always must provide a non emtpy <m>uri</m>, if your <m>qualifiedName</m> has a
-prefix.</p>
-        </desc>
+<p>With the exceptions of the special prefixes "xmlns" and "xml" you
+always must provide a non empty <m>uri</m> if your <m>qualifiedName</m> has a
+prefix. It is not recommended to set XML namespace declarations. The effects are complicated and not always obvious up to resulting a not well-formed serializations after further processing.</p></desc>
       </commanddef>
 
       <commanddef>
@@ -217,36 +210,52 @@ prefix.</p>
 
       <commanddef>
         <command><method>attributes</method> <option>?attributeNamePattern?</option></command>
-        <desc>Returns all attributes matching the <m>attributeNamePattern</m>.
-If <m>attributeNamePattern</m> isn't given all attributes are returned as a Tcl
-list.</desc>
+        <desc>Returns information about the attributes matching the
+        <m>attributeNamePattern</m>. If <m>attributeNamePattern</m>
+        isn't given, information about all attributes are returned.
+        The return value is a Tcl list, the elements just the
+        attribute name in case of non namespaced attributes and three
+        element sublists for namespaced attributes. In case of an
+        "ordinary" namespaced attribute, the sublist elements are
+        {&lt;localname&gt; &lt;prefix&gt; &lt;namespace_uri&gt;}. In the special case of
+        an XML namespace declaration it is {&lt;the prefix defined&gt;
+        &lt;localname&gt; ""}.
+        </desc>
       </commanddef>
 
       <commanddef>
+        <command><method>attributeNames</method> <option>?attributeNamePattern?</option></command>
+        <desc>Returns a flat list of all attributes names (as found in
+        the XML source) matching the <m>attributeNamePattern</m>. If
+        <m>attributeNamePattern</m> isn't given, all attribute names
+        are returned as a Tcl list.</desc>
+      </commanddef>
+      
+      <commanddef>
         <command><method>appendChild</method> <m>newChild</m></command>
-        <desc>Append <m>newChild</m> to the end of the child list of the
+        <desc>Appends <m>newChild</m> to the end of the child list of the
 node.</desc>
       </commanddef>
 
       <commanddef>
         <command><method>insertBefore</method> <m>newChild</m>  <m>refChild</m></command>
-        <desc>Insert <m>newChild</m> before the <m>refChild</m> into the list of
+        <desc>Inserts <m>newChild</m> before the <m>refChild</m> into the list of
 children of node. If <m>refChild</m> is the empty string, insert
 <m>newChild</m> at the end of the child nodes list of that node.</desc>
       </commanddef>
 
       <commanddef>
         <command><method>replaceChild</method> <m>newChild</m>  <m>oldChild</m></command>
-        <desc>Replace <m>oldChild</m> with <m>newChild</m> in the list of
+        <desc>Replaces <m>oldChild</m> with <m>newChild</m> in the list of
 children of that node. The <m>oldChild</m> node will be part of the
 document fragment list after this operation.</desc>
       </commanddef>
 
       <commanddef>
         <command><method>removeChild</method> <m>child</m></command>
-        <desc>Removes <m>child</m> from the list of children of that node
+        <desc>Removes <m>child</m> from the list of children of that node.
 <m>child</m> will be part of the document fragment list after this
-operation. It is not physically deleted.</desc>
+operation.</desc>
       </commanddef>
 
       <commanddef>
@@ -346,24 +355,35 @@ Otherwise an error is generated.</desc>
       </commanddef>
 
       <commanddef>
-          <command><method>selectNodes</method> <option>?-namespaces prefixUriList?</option> <option>?-cache &lt;boolean&gt;?</option> <m>xpathQuery</m> <option>?typeVar?</option></command>
+          <command><method>selectNodes</method> <option>?-namespaces prefixUriList?</option> <option>?-cache &lt;boolean&gt;?</option> <option>?-list?</option> <m>xpathQuery</m> <option>?typeVar?</option></command>
           <desc><p>Returns the result of applying the XPath query
-<m>xpathQuery</m> to the subtree. This can be a
+<m>xpathQuery</m> to the subtree. This result can be a
 string/value, a list of strings, a list of nodes or a list
-of attribute name / value pairs. If <m>typeVar</m> is given
+of attribute name / value pairs. If <m>typeVar</m> argument is given
 the result type name is stored into that variable (empty,
 bool, number, string, nodes, attrnodes or mixed).</p>
 
-<p>The argument <m>xpathQuery</m> has to be a valid XPath
-expression. However, there is one exception to that rule. Tcl variable
-names can appear in the XPath statement at any position where it is
-legal according to the rules of the XPath syntax to put an XPath
-variable. The value of the variable is substituted for the variable
-name. Ignoring the syntax rules of XPath the Tcl variable name may be
-any legal Tcl var name: local variables, global variables, array
-entries and so on.</p>
+<p>The argument <m>xpathQuery</m> has to be a valid XPath 1.0 expression.
+However there are a few exceptions to that rule. Tcl variable
+references (in the usual tcl syntax: $varname) may appear in the XPath
+statement at any position where it is legal according to the rules of
+the XPath syntax to put an XPath variable. Ignoring the syntax rules of
+XPath the Tcl variable name may be any legal Tcl var name: local
+variables, global variables, array entries and so on. The value will
+always be seen as string literal by the xpath engine. Cast the value
+explicitly with the according xpath functions (number(), boolean()) to
+another data type, if needed.</p>
 
-<p>The option <m>-namespaces</m> expects a tcl list with prefix /
+<p>Similar to the way described above to inject literals in a secure
+way into the XPath expression using tcl variable references there is a
+syntax to inject element names from tcl variables. At every place
+where the XPath syntax allows a node test there could be a Tcl
+variable reference (in any form), just the leading $ replaced with %.
+This allows one to select nodes with 'strange' (invalid, according to the
+appropriate XML production rule) node names which may be needed in
+case of working with JSON data.</p>
+
+<p>The option <m>-namespaces</m> expects a Tcl list with prefix /
 namespace pairs as argument. If this option is not given, then any
 namespace prefix within the xpath expression will be first resolved
 against the list of prefix / namespace pairs set with the
@@ -372,27 +392,38 @@ this fails, then the namespace definitions in scope of the context
 node will be used to resolve the prefix. If this option is given, any
 namespace prefix within the xpath expression will be first resolved
 against that given list (and ignoring the document global prefix /
-namespace list). If the list bind the same prefix to different
+namespace list). If the list binds the same prefix to different
 namespaces, then the first binding will win.  If this fails, then the
 namespace definitions in scope of the context node will be used to
 resolve the prefix, as usual.</p>
 
 <p>If the <m>-cache</m> option is used with a true value, then the
-<m>xpathQuery</m> will be looked up in a document specific cache. If the query
-is found, then the stored pre-compiled query will be used. If the
-query isn't found, it will be pre-compiled and stored in the cache,
-for use in further calls. Please notice, that the <m>xpathQuery</m> as given as
-string is used as key for the cache. This means, that equal XPath
-expressions, which differ only in white space are treated as
+<m>xpathQuery</m> will be looked up in a document specific cache. If
+the query is found, then the stored pre-compiled query will be used.
+If the query isn't found, it will be compiled and stored in the cache,
+for use in further calls. Please note that the <m>xpathQuery</m> 
+given as string is used as key for the cache. This means, that equal
+XPath expressions, which differ only in white space are treated as
 different cache entries. Special care is needed, if the XPath
-expression includes namespace prefixes. During pre-compilation, the
-prefixes will be resolved first to the prefix / namespace pairs of
-the <m>-namespaces</m> option, if given, and to the namespaces
-in scope of the context node at pre-compilation time. If the XPath
-is found in the cache, neither the <m>-namespaces</m> option nor
-the namespaces in scope of the context node will be taken in
-account but the already resolved (stored) namespaces will be used
-for the query.</p>
+expression includes namespace prefixes or references to Tcl variables.
+Both namespace prefixes and Tcl variable references will be resolved
+according to the XML prefix namespace mappings and Tcl variable values
+at expression compilation time. If the same XPath expression is used
+later on in a context with other XML prefix namespace mappings or
+values of the used Tcl variables, make sure to first remove the
+compiled expression from the cache with the help of the
+<method>deleteXPathCache</method> method, to force a recompilation.
+Without using the <m>-cache</m> option such consideration is never
+needed.</p>
+
+<p>If the <m>-list</m> option is given then the <m>xpathQuery</m>
+argument is expected to be a Tcl list of XPath queries. Every XPath
+query in this list other than the last one must return a node set
+result. Using the context and namespace resolution rules as without
+the <m>-list</m> option the first query out of the list is run. Every
+node out of the result set of this query is used as context node for
+the next XPath query out of the list and so on. It returns the result
+sets of the last query in the query list concatenated together.</p>
 
 <p>Examples:</p>
           <example>set paragraphNodes [$node selectNodes {chapter[3]//para[@type='warning' or @type='error'} ]
@@ -409,58 +440,101 @@ set childNodes [$root selectNodes -namespaces {default http://www.defaultnamespa
 
       <commanddef>
         <command><method>getLine</method></command>
-        <desc>Returns the line number of that node in the orignal parsed
-XML.</desc>
+        <desc>Returns the line number of that node in the originally
+        parsed XML. The counting starts with 1</desc>
       </commanddef>
       
       <commanddef>
         <command><method>getColumn</method></command>
-        <desc>Returns the column number of that node in the orignal parsed
-XML.</desc>
+        <desc>Returns the column number of that node in the originally
+        parsed XML. The counting starts with 0</desc>
+      </commanddef>
+
+      <commanddef>
+        <command><method>getByteIndex</method></command>
+        <desc>Returns the byte position of that node in the originally
+        parsed XML. The counting starts with 0.</desc>
       </commanddef>
 
       <commanddef>
         <command><method>asList</method></command>
-        <desc>Returns the DOM substree starting form the current node as a
+        <desc>Returns the DOM substree starting from the current node as a
 nested Tcl list.</desc>
       </commanddef>
 
       <commanddef>
-        <command><method>asXML</method> <option>?-indent none/1..8?</option>
-<option>?-channel channelId?</option> <option>?-escapeNonASCII?</option><option>?-escapeAllQuot?</option></command>
+        <command><method>asXML</method> <option>?-indent none/tabs/1..8?</option> <option>?-channel channelId?</option> <option>?-escapeNonASCII?</option> <option>?-doctypeDeclaration &lt;boolean&gt;?</option> <option>-xmlDeclaration &lt;boolean&gt;?</option> <option>-encString &lt;string&gt;</option> <option>?-escapeAllQuot?</option> <option>?-indentAttrs?</option> <option>?-nogtescape?</option> <option>?-noEmptyElementTag?</option> <option>?-escapeCR?</option> <option>?-escapeTab?</option></command>
+        <desc><p>Returns the DOM substree starting from the current
+        node as the root node of the result as an (optional indented)
+        XML string or sends the output directly to the given
+        channelId.</p>
 
-        <desc>Returns the DOM substree starting from the current node
-as the root node of the result as an (optional indented) XML string or
-sends the output directly to the given channelId. If the option
-<m>-escapeNonASCII</m> is given, every non 7 bit ASCII character in
-attribute values or element PCDATA content will be escaped as
-character reference in decimal representation. If the option
-<m>-escapeAllQuot</m> is given, quotation marks will be escaped with
-&amp;quot; even in text content of elements.</desc>
+        <p>See the documentation of the
+        <command>domDoc</command> command method
+        <method>asXML</method> for a detailed description of the
+        arguments.</p>
+        </desc>
       </commanddef>
 
       <commanddef>
-        <command><method>asHTML</method> <option>?-channel channelId?</option>
-<option>?-escapeNonASCII?</option>  <option>?-htmlEntities?</option></command>
-        <desc>Returns the DOM substree starting from the current node as the
-root node of the result serialized acording to HTML rules (HTML elements are
-recognized regardless of case, without end tags for emtpy HTML elements etc.),
-as string or sends the output directly to the given channelId. If the option
-<m>-escapeNonASCII</m> is given, every non 7 bit ASCII character in attribute
-values or element PCDATA content will be escaped as character reference in
-decimal representation. If the option <m>-htmlEntities</m> is given, a
-character is outputed using a HTML 4.01 character entity reference, if one is
-defined for it.</desc>
+        <command><method>asCanonicalXML</method> <option>?-channel channelId?</option> <option>?-comment?</option></command>
+        <desc><p>Returns the DOM tree as canonical XML string
+        according to the "<ref
+        href="http://www.w3.org/TR/2001/REC-xml-c14n-20010315">Canonical
+        XML Version 1.0 W3C Recommendation 15 March 2001</ref>" or
+        sends the output directly to the given channelId.</p>
+
+        <p>See the documentation of the
+        <command>domDoc</command> command method
+        <method>asCanonicalXML</method> for a detailed description of the
+        arguments.</p>
+        </desc>
+      </commanddef>
+      
+      <commanddef>
+        <command><method>asHTML</method> <option>?-channel
+channelId?</option> <option>b?-escapeNonASCII?</option> <option>?-htmlEntities?</option> <option>?-doctypeDeclaration &lt;boolean&gt;?</option> <option>?-breakLines?</option> <option>?-onlyContents?</option></command>
+        <desc><p>Returns the DOM substree starting from the current
+        node as the root node of the result serialized according to
+        HTML rules (HTML elements are recognized regardless of case,
+        without end tags for empty HTML elements etc.), as string or
+        sends the output directly to the given channelId.</p>
+
+        <p>See the documentation of the <command>domDoc</command>
+        method <method>asHTML</method> for a detailed description of
+        the arguments.</p>
+        </desc>
       </commanddef>
 
       <commanddef>
         <command><method>asText</method></command>
           <desc>For ELEMENT_NODEs, the asText method outputs 
 the string-value of every text node descendant of node in document
-order without any escaping. For every other node type, this method outputs the
-the XPath string value of that node.</desc>
+order without any escaping. For every other node type, this method outputs the XPath string value of that node.</desc>
       </commanddef>
 
+      <commanddef>
+        <command><method>asJSON</method> <option>?-indent none/0..8?</option> <option>?-channel channelId?</option></command>
+          <desc><p>The asJSON method serializes the subtree starting with the node the method was called on into a valid
+          JSON data string.</p>
+          
+          <p>See the documentation of the <command>domDoc</command>
+          method <method>asJSON</method> for a detailed description of
+          the method</p>
+          </desc>
+      </commanddef>
+
+      <commanddef>
+        <command><method>asTclValue</method> <option>?typevariable?</option></command>
+        <desc><p>In case the subtree starting with the node the method
+        was called on includes JSON type information this method
+        returns the JSON data as nested Tcl data structure.</p>
+        <p>See the documentation of the <command>domDoc</command>
+        method <method>asTclValue</method> for a detailed description of
+        the method</p>
+        </desc>
+      </commanddef>
+      
       <commanddef>
         <command><method>appendFromList</method> <m>list</m></command>
         <desc>Parses <m>list</m> , creates an according DOM subtree and
@@ -478,7 +552,7 @@ given node.</desc>
         <command><method>insertBeforeFromScript</method> <m>tclScript</m> <m>refChild</m></command>
         <desc>Inserts the nodes created in the <m>tclScript</m> by
 Tcl functions, which have been built using <m>dom createNodeCmd</m>, before the
-<m>refChild</m> into to the list of children of node. If <m>refChild</m> is
+<m>refChild</m> into the list of children of node. If <m>refChild</m> is
 the empty string, the new nodes will be appended.</desc>
       </commanddef>
 
@@ -491,17 +565,18 @@ appends this subtree to the current node.</desc>
       <commanddef>
         <command><method>simpleTranslate</method> <m>outputVar</m>
 <m>specifications</m></command>
-        <desc>Translate the subtree starting at the object node according to
+        <desc>Translates the subtree starting at the object node according to
 the specifications in <m>specifications</m> and outputs the result in the
 variable <m>outputVar</m> . The translation is very similar to Cost Simple
 mode.</desc>
       </commanddef>
 
       <commanddef>
-        <command><method>toXPath</method></command>
+        <command><method>toXPath</method> <m>?-legacy?</m></command>
         <desc>Returns an XPath, which exactly addresses the given
 node in its document. This XPath is only valid as there are no changes to DOM
-tree made later one.</desc>
+tree made later one. With the -legacy option, other XPath expressions
+are returned, which doesn't work in all cases.</desc>
       </commanddef>
 
       <commanddef>
@@ -511,34 +586,34 @@ tree made later one.</desc>
       </commanddef>
 
       <commanddef>
-        <command><method>baseURI <m>?URI?</m></method></command>
+        <command><method>baseURI</method> <m>?URI?</m></command>
         <desc>Returns the present baseURI of the node. If the optional 
-argument URI is given, sets the base URI of the node and of all of its child
-nodes out of the same enitity as node to the given URI.</desc>
+argument URI is given, it sets the base URI of the node and of all of its child
+nodes out of the same entity as node to the given URI.</desc>
       </commanddef>
 
       <commanddef>
         <command><method>disableOutputEscaping</method> <m>?boolean?</m></command>
-        <desc>This method works only for text nodes; for every other nodes it
+        <desc>This method works only for text nodes; for every other node it
 returns error. Without the optional argument it returns, if disabling output
 escaping is on. The return value 0 means, the characters of the text node will
 be escaped, to generate valid XML, if serialized. This is the default for
 every parsed or created text node (with the exception of that text nodes in a
 result tree of an XSLT transformation, for which disabling output escaping was
-requested explicitely in the stylesheet). The return value 1 means, that output
+requested explicitly in the stylesheet). The return value 1 means, that output
 escaping is disabled for this text node. If such a text node is serialized
-(with asXML or asHTML), it is literarily written, without escaping of the
+(with asXML or asHTML), it is literally written, without escaping of the
 special XML characters. If the optional boolean value <m>boolean</m> is given,
-the flag is set accordingly. You should not set this flag to 1, until you
-really know, what you do.</desc>
+the flag is set accordingly. You should not set this flag to 1 until you
+really know what you do.</desc>
       </commanddef>
 
       <commanddef>
         <command><method>precedes</method> <m>refnode</m></command>
         <desc>Compares the relative order of the node and <m>refnode</m>. Both
 nodes must be part of the same documents and not out of the fragment list of
-the document. Returns true, if node is in document order (in the sense of the
-XPath 1.0 recommendation) before <m>refnode</m> and false otherwise.</desc>
+the document. Returns true if node is in document order (in the sense of the
+XPath 1.0 recommendation) before <m>refnode</m>, and false otherwise.</desc>
       </commanddef>
 
 
@@ -557,6 +632,7 @@ normalization. </desc>
       <commanddef>
         <command><method>xslt</method> <option>?-parameters
 parameterList?</option> <option>?-ignoreUndeclaredParameters?</option>
+<option>?-maxApplyDepth int?</option>
 <option>?-xsltmessagecmd script?</option> <m>stylesheet</m> <m>?outputVar?</m></command>
         <desc>Applies an XSLT transformation on the document using the XSLT
 <m>stylesheet</m> (given as domDoc). Returns a document object containing the
@@ -564,21 +640,31 @@ result document of that transformation and stores it in the optional
 <m>outputVar</m>. 
 
 <p>The optional <m>-parameters</m> option sets top level
-&lt;xsl:param&gt; to string values. The <m>parameterList</m> has to be a tcl
+&lt;xsl:param&gt; to string values. The <m>parameterList</m> has to be a Tcl
 list consisting of parameter name and value pairs.</p>
 
 <p>If the option <m>-ignoreUndeclaredParameters</m> is given, then parameter
 names in the <m>parameterList</m> given to the <m>-parameters</m> options that
 are not declared as top-level parameters in the stylesheet are silently
-ignored. Without this option, an error is raised, if the user tries to set a
-top-level parameter, which is not declared in the stylesheet.</p>
+ignored. Without this option, an error is raised if the user tries to set a
+top-level parameter which is not declared in the stylesheet.</p>
+
+<p>The option <m>-maxApplyDepth</m> expects a positive integer as
+argument. By default, the XSLT engine allows XSLT templates to nest up
+to 3000 levels (and raises error if they nest deeper). This limit can
+be set by the <m>-maxApplyDepth</m> option.</p>
 
 <p>The <m>-xsltmessagecmd</m> option sets a callback for xslt:message elements
 in the stylesheet. The actual command consists of the script, given as argument
 to the option, appended with the XML Fragment from instantiating the
 xsl:message element content as string (as if the XPath string() function would
-have been applied to the XML Fragment) and a flag, which indicates, if the
-xsl:message has an attribute "terminate" with the value "yes".</p>
+have been applied to the XML Fragment) and a flag, which indicates whether the
+xsl:message has an attribute "terminate" with the value "yes". If the
+called script returns anything else then TCL_OK then the XSLT
+transformation will be aborted, returning error. If the called script
+returns -code break the error message is empty, otherwise the result
+code is reported. In case of terminated transformation the outputVar,
+if given, is set to the empty string.</p>
 </desc>
       </commanddef>
 
@@ -587,8 +673,22 @@ xsl:message has an attribute "terminate" with the value "yes".</p>
         <desc>Returns the value of the attribute <m>attrName</m>.  Short cut
 for <m>getAttribute</m>.</desc>
       </commanddef>
+
+      <commanddef>
+        <command><method>jsonType</method> <m>?(OBJECT|ARRAY|NONE)|(STRING|NUMBER|TRUE|FALSE|NULL|NONE)?</m></command>
+        <desc>Only element and text nodes may have a JSON type and
+        only this types of nodes support the <m>jsonType</m> method;
+        the other node types return error if called with this method.
+        Returns the jsonType of the node. If the optional argument is
+        given, the JSON type of the node is set to the given type and
+        returned. Valid type arguments for element nodes are OBJECT,
+        ARRAY and NONE. Valid type arguments for text nodes are
+        STRING, NUMBER, TRUE, FALSE, NULL and NONE.</desc>
+      </commanddef>
+
     </commandlist>
 
+    
     <p>Otherwise, if an unknown method name is given, the command with the same
 name as the given method within the namespace <l>::dom::domNode</l> is tried to
 be executed. This allows quick method additions on Tcl level.</p>
@@ -603,6 +703,7 @@ be executed. This allows quick method additions on Tcl level.</p>
   
   <keywords>
     <keyword>XML</keyword>
+    <keyword>XPath</keyword>
     <keyword>DOM</keyword>
     <keyword>document</keyword>
     <keyword>node</keyword>

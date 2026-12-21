@@ -2,16 +2,13 @@
 |   Copyright (c) 2000 Jochen Loewer (loewerj@hotmail.com)
 |-----------------------------------------------------------------------------
 |
-|   $Id: domxslt.h,v 1.6 2004/08/14 14:42:27 rolf Exp $
-|
-|
-|   A (partial) XSLT implementation for tDOM, according to the W3C
+|   A XSLT implementation for tDOM, according to the W3C
 |   recommendation (16 Nov 1999,
 |   http://www.w3.org/TR/1999/REC-xslt-19991116).
 |
 |
 |   The contents of this file are subject to the Mozilla Public License
-|   Version 1.1 (the "License"); you may not use this file except in
+|   Version 2.0 (the "License"); you may not use this file except in
 |   compliance with the License. You may obtain a copy of the License at
 |   http://www.mozilla.org/MPL/
 |
@@ -29,7 +26,7 @@
 |   Contributor(s):
 |
 |
-|   $Log: domxslt.h,v $
+|   $Log$
 |   Revision 1.6  2004/08/14 14:42:27  rolf
 |   Use 'Id' cvs keyword (instead of 'Header') in the file heads.
 |
@@ -70,8 +67,8 @@
 #include <domxpath.h>
 
 
-typedef void (*xsltMsgCB) (void *clientData, char *str, 
-                          int length, int terminate);
+typedef int (*xsltMsgCB) (void *clientData, char *str, 
+                          domLength length, int terminate);
 
 /*----------------------------------------------------------------------------
 |   Prototypes
@@ -82,6 +79,7 @@ int xsltProcess (domDocument       * xsltDoc,
                  void              * xsltCmdData,
                  char             ** parameters,
                  int                 ignoreUndeclaredParameters,
+                 int                 maxApplyDepth,
                  xpathFuncCallback   funcCB,
                  void              * xpathFuncClientData,
                  xsltMsgCB           xsltMsgCB,

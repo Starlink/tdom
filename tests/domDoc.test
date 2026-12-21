@@ -31,13 +31,16 @@
 #    domDoc-25.*: selectNodesNamespaces
 #    domDoc-26.*: fragments list
 #    domDoc-27.*: deleteXPathCache
+#    domDoc-28.*: createElementNS
+#    domDoc-29.*: asCanonicalXML
+#    domDoc-30.*: command argument parsing
 #
 # Copyright (c) 2004 - 2007 Rolf Ade.
 
 source [file join [file dir [info script]] loadtdom.tcl]
 
-test domDoc-1.1 {asXML -escapeNonASCII} {need_i18n} {
-    set doc [dom parse [tDOM::xmlReadFile \
+test domDoc-1.1 {asXML -escapeNonASCII} {
+    set doc [dom parse [tdom::xmlReadFile \
             [file join [file dir [info script]] data/i18n_1.xml]]]
     set result [$doc asXML -escapeNonASCII]
     $doc delete
@@ -45,8 +48,8 @@ test domDoc-1.1 {asXML -escapeNonASCII} {need_i18n} {
 } {<test>&#1072;&#1073;&#1074;&#1075;&#1076;&#1077;&#1078;&#1079;&#1080;&#1081;</test>
 }
 
-test domDoc-1.2 {asXML -escapeNonASCII; comments and PI's are not altered} {need_i18n} {
-    set doc [dom parse [tDOM::xmlReadFile \
+test domDoc-1.2 {asXML -escapeNonASCII; comments and PI's are not altered} {
+    set doc [dom parse [tdom::xmlReadFile \
             [file join [file dir [info script]] data/i18n_2.xml]]]
     set result [$doc asXML -indent none -escapeNonASCII]
     $doc delete
@@ -55,13 +58,53 @@ test domDoc-1.2 {asXML -escapeNonASCII; comments and PI's are not altered} {need
 german umlauts: &#228;&#246;&#252;&#223;
 </root>"
 
-test domDoc-1.3 {asHTML -escapeNonASCII -htmlEntities} {need_i18n} {
+test domDoc-1.3 {asHTML -escapeNonASCII -htmlEntities} {
     set doc [dom parse {<html><body>&#228;&#xfc;&#8222;&#8223;&#8224;</body></html>}]
     set result [$doc asHTML -escapeNonASCII -htmlEntities]
     $doc delete
     set result
 } {<html><body>&auml;&uuml;&bdquo;&#8223;&dagger;</body></html>}
 
+test domDoc-1.3.1 {asHTML -htmlEntities} {
+    set doc [dom parse -html {<html>&AMP;</html>}]
+    set result [$doc asHTML -htmlEntities]
+    $doc delete
+    set result
+} {<html>&amp;</html>}
+
+test domDoc-1.3.2 {asHTML -htmlEntities} {
+    set doc [dom parse -html "<html>\u205F\u200A</html>"]
+    set result [$doc asHTML -htmlEntities]
+    $doc delete
+    set doc [dom parse -html "<html>\u205F</html>"]
+    append result [$doc asHTML -htmlEntities]
+    $doc delete
+    set doc [dom parse -html "<html>\u200A</html>"]
+    append result [$doc asHTML -htmlEntities]
+    $doc delete    
+    set result
+} {<html>&ThickSpace;</html><html>&MediumSpace;</html><html>&hairsp;</html>}
+
+test domDoc-1.3.3 {asHTML -htmlEntities} {
+    set doc [dom parse -html "<html>fj</html>"]
+    set result [$doc asHTML -htmlEntities]
+    $doc delete
+    set result
+} {<html>&fjlig;</html>}
+
+test domDoc-1.3.4 {asHTML -htmlEntities} {
+    set doc [dom parse -html "<html>&NotLessLess;&ll;&nLt;\u226A\u20D2</html>"]
+    set result [$doc asHTML -htmlEntities]
+    $doc delete
+    set result
+} {<html>&nLtv;&ll;&nLt;&nLt;</html>}
+
+test domDoc-1.3.3 {asHTML -htmlEntities} {
+    set doc [dom parse -html "<html>&zopf;</html>"]
+    set result [$doc asHTML -htmlEntities]
+    $doc delete
+    set result
+} {<html>&zopf;</html>}
 
 set doc [dom parse <root/>]
 
@@ -118,7 +161,7 @@ test domDoc-1.10 {asXML - unknown option} {
     catch {$doc asXML -fooOption 1} errMsg
     $doc delete
     set errMsg
-} {bad option "-fooOption": must be -indent, -channel, -escapeNonASCII, -doctypeDeclaration, or -escapeAllQuot}
+} {bad option "-fooOption": must be -indent, -channel, -escapeNonASCII, -doctypeDeclaration, -xmlDeclaration, -encString, -escapeAllQuot, -indentAttrs, -nogtescape, -noEmptyElementTag, -escapeCR, or -escapeTab}
 
 test domDoc-1.11 {asXML - non boolean value to -doctypeDeclaration} {
     set doc [dom parse {<!DOCTYPE root SYSTEM "file:///boo.baz"><root/>}]
@@ -211,6 +254,164 @@ test domDoc-1.20 {asXML - indentation of comments} {
     <!--Comment 2-->
 </doc>
 }
+
+test domDoc-1.21 {asXML -indentAttrs} {
+    set doc [dom parse {<Element attr1="val1" attr2="val2"/>}]
+    set result [$doc asXML -indentAttrs 4]
+    $doc delete
+    set result
+} {<Element
+    attr1="val1"
+    attr2="val2"/>
+}
+
+test domDoc-1.22 {asXML} {
+    set doc [dom createDocument doc]
+    set result [$doc asXML]
+    $doc delete
+    set result
+} {<doc/>
+}
+
+test domDoc-1.23 {asXML -xmlDeclaration} {
+    set doc [dom createDocument doc]
+    set result [$doc asXML -xmlDeclaration 1]
+    $doc delete
+    set result
+} {<?xml version="1.0"?>
+<doc/>
+}
+
+test domDoc-1.23 {asXML -xmlDeclaration} {
+    set doc [dom createDocument doc]
+    set result [$doc asXML -xmlDeclaration 1]
+    $doc delete
+    set result
+} {<?xml version="1.0"?>
+<doc/>
+}
+
+test domDoc-1.24 {asXML just -encString without -xmlDeclaration} {
+    set doc [dom createDocument doc]
+    set result [$doc asXML -encString foo]
+    $doc delete
+    set result
+} {<doc/>
+}
+
+test domDoc-1.25 {asXML -xmlDeclaration -encString} {
+    set doc [dom createDocument doc]
+    set result [$doc asXML -xmlDeclaration 1 -encString foo]
+    $doc delete
+    set result
+} {<?xml version="1.0" encoding="foo"?>
+<doc/>
+} 
+
+test domDoc-1.26 {asXML -xmlDeclaration, encoding set by encoding method} {
+    set doc [dom createDocument doc]
+    $doc encoding "foo"
+    set result [$doc asXML -xmlDeclaration 1]
+    $doc delete
+    set result
+} {<?xml version="1.0" encoding="foo"?>
+<doc/>
+}    
+
+test domDoc-1.27 {asXML -xmlDeclaration -encString} {
+    set doc [dom createDocument doc]
+    set result [catch {
+        [$doc asXML -xmlDeclaration 1 -encString foo \
+             -encString bar -wrongOption]
+    }]
+    $doc delete
+    set result
+} 1 
+
+test domDoc-1.28 {asXML -xmlDeclaration not xml compliant -encString} {
+    set doc [dom createDocument doc]
+    set result [$doc asXML -xmlDeclaration 1 -encString 1\u2345]
+    $doc delete
+    set result
+} [subst -nocommands -novariables {<?xml version="1.0" encoding="1\u2345"?>
+<doc/>
+}]
+
+test domDoc-1.29 {asXML -nogtescape} {
+    set doc [dom parse {<doc attr="foo>bar">></doc>}]
+    set result [$doc asXML -nogtescape -indent none]
+    $doc delete
+    set result
+} {<doc attr="foo>bar">></doc>}
+
+test domDoc-1.30 {asXML -noEmptyElementTag} {
+    set doc [dom parse {<doc><elm/></doc>}]
+    set result [$doc asXML -noEmptyElementTag -indent none]
+    $doc delete
+    set result
+} {<doc><elm></elm></doc>}
+
+test domDoc-1.31 {asXML '"' in attribute value} {
+    # emacs: "
+    set doc [dom createDocument doc]
+    set root [$doc documentElement]
+    $root setAttribute attr "foo\"bar"
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<doc attr="foo&quot;bar"/>}
+
+test domDoc-1.32 {asXML -indent tabs} {
+    set doc [dom parse {<doc><a><b/></a></doc>}]
+    set result [$doc asXML -indent tabs]
+    $doc delete
+    set result
+} "<doc>\n\t<a>\n\t\t<b/>\n\t</a>\n</doc>\n"
+
+test domDoc-1.33 {asXML -indent tabs} {
+    set doc [dom parse {<doc><a><b/></a><c><d><f/></d></c><g/></doc>}]
+    set result [$doc asXML -indent tabs]
+    $doc delete
+    set result
+} "<doc>\n\t<a>\n\t\t<b/>\n\t</a>\n\t<c>\n\t\t<d>\n\t\t\t<f/>\n\t\t</d>\n\t</c>\n\t<g/>\n</doc>\n"
+
+test domDoc-1.34 {asXML -indent tabs -noEmptyElementTag} {
+    set doc [dom parse {<doc><a><b/></a><c><d><f/></d></c><g/></doc>}]
+    set result [$doc asXML -indent tabs -noEmptyElementTag]
+    $doc delete
+    set result
+} "<doc>\n\t<a>\n\t\t<b></b>\n\t</a>\n\t<c>\n\t\t<d>\n\t\t\t<f></f>\n\t\t</d>\n\t</c>\n\t<g></g>\n</doc>\n"
+
+test domDoc-1.35 {asXML -indent tabs -indentAttrs tabs} {
+    set doc [dom parse {<doc><a a1="a1" a2="a2"><b/></a><c><d a1="a1" a2="a2"><f/></d></c><g/></doc>}]
+    set result [$doc asXML -indent tabs -indentAttrs tabs]
+    $doc delete
+    set result
+} "<doc>\n\t<a\n\t\ta1=\"a1\"\n\t\ta2=\"a2\">\n\t\t<b/>\n\t</a>\n\t<c>\n\t\t<d\n\t\t\ta1=\"a1\"\n\t\t\ta2=\"a2\">\n\t\t\t<f/>\n\t\t</d>\n\t</c>\n\t<g/>\n</doc>\n"
+
+test domDoc-1.36 {asXML -indent tabs -indentAttrs <num>} {
+    set doc [dom parse {<doc><a a1="a1" a2="a2"><b/></a><c><d a1="a1" a2="a2"><f/></d></c><g/></doc>}]
+    set result [$doc asXML -indent tabs -indentAttrs 2]
+    $doc delete
+    set result
+} "<doc>\n\t<a\n\t  a1=\"a1\"\n\t  a2=\"a2\">\n\t\t<b/>\n\t</a>\n\t<c>\n\t\t<d\n\t\t  a1=\"a1\"\n\t\t  a2=\"a2\">\n\t\t\t<f/>\n\t\t</d>\n\t</c>\n\t<g/>\n</doc>\n"
+
+test domDoc-1.37 {asHTML -onlyContents} {
+    set doc [dom parse {<html><body><p>boo</p></body></html>}]
+    set result [[$doc documentElement] asHTML -onlyContents]
+    $doc delete
+    set result
+} {<body><p>boo</p></body>}
+
+test domDoc-1.38 {asHTML -breakLines} {
+    set doc [dom parse {<html><body><p>boo</p></body></html>}]
+    set result [$doc asHTML -breakLines]
+    $doc delete
+    set result
+} {<html
+><body
+><p
+>boo</p></body></html>}
 
 set doc [dom parse <root/>]
 
@@ -357,7 +558,7 @@ test domDoc-3.3 {toXSLTcmd} {
     $resultDoc delete
     rename $xsltCmd {}
     set result
-} {1 {bad option "-bogusOption": must be -parameters, -ignoreUndeclaredParameters, or -xsltmessagecmd} 0 {param1Default param2Default param3Default }}
+} {1 {bad option "-bogusOption": must be -parameters, -ignoreUndeclaredParameters, -maxApplyDepth, or -xsltmessagecmd} 0 {param1Default param2Default param3Default }}
 
 test domDoc-3.4 {toXSLTcmd} {
     set xslt [dom parse -keepEmpties $xslt1]
@@ -366,7 +567,7 @@ test domDoc-3.4 {toXSLTcmd} {
     set result [catch {$xsltCmd -xsltmessagecmd msgCmd1} errMsg]
     rename $xsltCmd {}
     lappend result $errMsg
-} {1 {wrong # args: should be "?-parameters parameterList? ?-ignoreUndeclaredParameters? ?-xsltmessagecmd cmd? <xmlDocObj> ?objVar?"}}
+} {1 {wrong # args: should be "?-parameters parameterList? ?-ignoreUndeclaredParameters? ?-maxApplyDepth int? ?-xsltmessagecmd cmd? <xmlDocObj> ?objVar?"}}
 
 test domDoc-3.5 {toXSLTcmd} {
     set xslt [dom parse -keepEmpties $xslt1]
@@ -375,7 +576,7 @@ test domDoc-3.5 {toXSLTcmd} {
     set result [catch {$xsltCmd $doc resultDoc bogus} errMsg]
     rename $xsltCmd {}
     lappend result $errMsg
-} {1 {wrong # args: should be "?-parameters parameterList? ?-ignoreUndeclaredParameters? ?-xsltmessagecmd cmd? <xmlDocObj> ?objVar?"}}
+} {1 {wrong # args: should be "?-parameters parameterList? ?-ignoreUndeclaredParameters? ?-maxApplyDepth int? ?-xsltmessagecmd cmd? <xmlDocObj> ?objVar?"}}
 
 test domDoc-3.6 {toXSLTcmd} {
     set xslt [dom parse -keepEmpties $xslt1]
@@ -723,18 +924,6 @@ test domDoc-10.3 {getElementById} -setup $getElementByIdSetup -body {
     $doc delete
 } -result that
 
-test domDoc-10.3 {getElementById} -setup $getElementByIdSetup -body {
-    set root [$doc documentElement]
-    set elemNode [$root selectNodes {elem[2]}]
-    if {![$elemNode hasAttribute id]} {
-        error "error in the test code"
-    }
-    $elemNode setAttribute id "new"
-    [$doc getElementById "new"] getAttribute name
-} -cleanup {
-    $doc delete
-} -result that
-
 test domDoc-10.4 {getElementById} -setup $getElementByIdSetup -body {
     set root [$doc documentElement]
     set elemNode [$root selectNodes {elem[2]}]
@@ -956,6 +1145,49 @@ test domDoc-19.3 {appendXML} {
     set result
 } {<foo/><test>foo<child><childchild>text</childchild></child></test>}
     
+test domDoc-19.4 {appendXML XML namespaces} {
+    dom createDocumentNS ns:a docroot doc
+    $doc documentElement root
+    $root setAttributeNS "" xmlns:b "ns:b" "" xmlns:c "ns:c"
+    $root appendXML {<person xmlns="ns:c"><name>John</name></person>}
+    $doc selectNodesNamespaces "a ns:a b ns:b c ns:c"
+    set name [$doc selectNodes string(a:docroot/c:person/c:name)]
+    $doc delete
+    set name
+} {John}
+
+test domDoc-19.5 {appendXML XML namespaces} {
+    dom createDocumentNS ns:a docroot doc
+    $doc documentElement root
+    $root setAttributeNS "" xmlns:b "ns:b" "" xmlns:c "ns:c"
+    $root appendXML {<person xmlns="ns:c" xmlns:d="ns:a"><d:name>John</d:name></person>}
+    $doc selectNodesNamespaces "a ns:a b ns:b c ns:c"
+    set name [$doc selectNodes string(a:docroot/c:person/a:name)]
+    $doc delete
+    set name
+} {John}
+
+test domDoc-19.6 {appendXML XML namespaces} {
+    dom createDocumentNS ns:c docroot doc
+    $doc documentElement root
+    $root setAttributeNS "" xmlns:b "ns:b" "" xmlns:a "ns:a"
+    $root appendXML {<person xmlns="ns:c"><name>Eve</name></person>}
+    $doc selectNodesNamespaces "a ns:a b ns:b c ns:c"
+    set name [$doc selectNodes string(c:docroot/c:person/c:name)]
+    $doc delete
+    set name
+} {Eve}
+
+test domDoc-19.7 {appendXML XML namespaces} {
+    dom createDocument docroot doc
+    $doc documentElement root
+    $root setAttributeNS "" xmlns:b "ns:b" "" xmlns:c "ns:c"
+    $root appendXML {<person xmlns="ns:c"><name>Eve</name></person>}
+    $doc selectNodesNamespaces "foo ns:c"
+    set name [$doc selectNodes string(docroot/foo:person/foo:name)]
+    $doc delete
+    set name
+} {Eve}
 
 test domDoc-20.1 {selectNodes} {
     set doc [dom parse {<root><child id="1"/><child id="2"/></root>}]
@@ -1005,6 +1237,102 @@ test domDoc-20.5 {selectNodes with -namespaces option} {
     set result
 } [list tdom:doc tdom:doc "" empty]
 
+test domDoc-20.6 {selectNodes with -namespaces option} {
+    set doc [dom createDocumentNS "http://tdom.org" tdom:doc]
+    set node [$doc selectNodes \
+                  -namespaces {foo bar} \
+                  -namespaces {a b c d} \
+                  -namespaces {tdom http://tdom.org} \
+                  tdom:doc]
+    set result [$node nodeName]
+    set node [$doc selectNodes \
+                  -namespaces {myPrefix http://tdom.org} \
+                  myPrefix:doc]
+    lappend result [$node nodeName]
+    lappend result [$doc selectNodes -namespaces {} doc typeVar]
+    lappend result $typeVar
+    $doc delete
+    set result
+} [list tdom:doc tdom:doc "" empty]
+
+test domDoc-20.7 {selectNodes with -namespaces option} {
+    set doc [dom createDocumentNS "http://tdom.org" tdom:doc]
+    catch {set node [$doc selectNodes \
+                         -namespaces {foo bar} \
+                         -namespaces {a b c d} \
+                         -namespaces {wrong_not_pair} \
+                         tdom:doc]} errMsg
+    $doc delete
+    set errMsg
+} {The "-namespaces" option requires a 'prefix namespace' pairs list as argument}
+
+test domDoc-20.8 {selectNodes with -list option} {
+    set doc [dom parse {
+        <doc>
+        <product><descshort>one</descshort></product>
+        <product><descshort>two</descshort></product>
+        <product><descshort>three four</descshort></product>
+        </doc>
+    }]
+    set result [$doc selectNodes -list {
+        doc/product/descshort
+        string()
+    }]
+    $doc delete
+    set result
+} {one two {three four}}
+
+test domDoc-20.9 {selectNodes - type result} {
+    set doc [dom parse {
+        <doc>
+        <product><descshort>one</descshort></product>
+        <product><descshort></descshort></product>
+        <product></product>
+        </doc>
+    }]
+    set result ""
+    lappend result [$doc selectNodes {string(doc/product[1]/descshort)} typeVar]
+    lappend result $typeVar
+    lappend result [$doc selectNodes {string(doc/product[2]/descshort)} typeVar]
+    lappend result $typeVar
+    lappend result [$doc selectNodes {string(doc/product[3]/descshort)} typeVar]
+    lappend result $typeVar
+    $doc delete
+    set result
+} {one string {} string {} string}
+             
+test domDoc-20.10 {selectNodes with -list option} {
+    set doc [dom parse {
+        <doc>
+        <product><descshort>one</descshort></product>
+        <product><descshort>two</descshort></product>
+        <product><descshort>three four</descshort></product>
+        </doc>
+    }]
+    set result [$doc selectNodes -list {
+        doc/product/descshort
+        string()
+    } typeVar]
+    $doc delete
+    lappend result $typeVar
+} {one two {three four} string}
+
+test domDoc-20.11 {selectNodes with -list option} {
+    set doc [dom parse {
+        <doc>
+        <product><descshort>one</descshort></product>
+        <product><descshort>two</descshort></product>
+        <product><descshort>three four</descshort></product>
+        </doc>
+    }]
+    set result [$doc selectNodes -list {
+        doc/product/dontexists
+        string()
+    } typeVar]
+    $doc delete
+    list $result $typeVar
+} {{} empty}
+
 test domDoc-21.1 {baseURI} {
     set doc [dom createDocumentNode]
     set result [$doc baseURI]
@@ -1041,12 +1369,16 @@ test domDoc-22.1 {appendFromScript} {
 
 test domDoc-22.2 {appendFromScript} {
     set doc [dom parse <root/>]
-    namespace eval nodeCmds {
-        $doc appendFromScript {
-            e1
-            e2
-        }
+    $doc appendFromScript {
+        nodeCmds::e1
+        nodeCmds::e2
     }
+    # namespace eval nodeCmds {
+    #     $doc appendFromScript {
+    #         e1
+    #         e2
+    #     }
+    # }
     set result [$doc asXML -indent none]
     foreach node [$doc selectNodes *] {
         lappend result [$node parentNode]
@@ -1066,6 +1398,73 @@ test domDoc-22.3 {appendFromScript} {
     set nrOfNodeCmdsAfter [info commands domNode*]
     expr {$nrOfNodeCmdsBefore == $nrOfNodeCmdsAfter}
 } {1}
+
+test domDoc-22.4 {nodeCmd called outside of *FromScript context} {
+    dom createNodeCmd elementNode e
+    catch e
+} 1
+
+test domDoc-22.5 {nodeCmd use in child interp while in nodeCmd context} {
+    set doc [dom createDocument this]
+    set root [$doc documentElement]
+    dom createNodeCmd elementNode thise
+    dom createNodeCmd textNode t
+
+    interp create childinterp
+    load {} Tdom childinterp
+    childinterp eval {
+        dom createNodeCmd elementNode childe
+        dom createNodeCmd textNode t
+    }
+
+    set result [catch {$root appendFromScript {
+        thise {
+            childinterp eval {
+                childe {
+                    t "other"
+                }
+            }
+            t "some"
+        }
+    }}]
+    $doc delete
+    interp delete childinterp
+    set result
+} {1}
+
+test domDoc-22.6 {nodeCmd use in child interp while in nodeCmd context} {
+    set doc [dom createDocument this]
+    set root [$doc documentElement]
+    dom createNodeCmd elementNode thise
+    dom createNodeCmd textNode t
+
+    interp create childinterp
+    load {} Tdom childinterp
+    childinterp eval {
+        dom createNodeCmd elementNode childe
+        dom createNodeCmd textNode t
+        set doc [dom createDocument child]
+        set root [$doc documentElement]
+    }
+
+    $root appendFromScript {
+        thise {
+            childinterp eval {
+                $root appendFromScript {
+                    childe {
+                        t "other"
+                    }
+                }
+            }
+            t "some"
+        }
+    }
+    set result [$doc asXML -indent none]
+    append result [childinterp eval {$doc asXML -indent none}]
+    $doc delete
+    interp delete childinterp
+    set result
+} {<this><thise>some</thise></this><child><childe>other</childe></child>}
 
 test domDoc-23.1 {getElementsByTagNameNS} {
     dom createNodeCmd elementNode child
@@ -1226,6 +1625,15 @@ test domDoc-24.16 {cdataSectionElements} {
     set result
 } {<child><![CDATA[some text]]></child>}
 
+test domDoc-24.17 {cdataSectionElements} {
+    set doc [dom parse {<doc><child>some text <b>more text</b> text again</child></doc>}]
+    $doc cdataSectionElements child 1
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<doc><child><![CDATA[some text ]]><b>more text</b><![CDATA[ text again]]></child></doc>}
+
+
 test domDoc-25.1 {selectNodesNamespaces} {
     set doc [dom createDocument foo]
     set result [$doc selectNodesNamespaces]
@@ -1258,7 +1666,7 @@ test domDoc-25.4 {selectNodesNamespaces} {
     lappend result $errMsg
     $doc delete
     set result
-} {1 {The optional argument to the selectNodesNamespaces method must be a 'prefix namespace' pairs list}}
+} {1 {The optional argument to selectNodesNamespaces must be a 'prefix namespace' pairs list}}
 
 test domDoc-25.5 {selectNodesNamespaces} {
     set doc [dom parse {<root xmlns="rootdefaultNS">
@@ -1291,6 +1699,24 @@ test domDoc-25.7 {selectNodesNamespaces} {
         <elem1 xmlns="elem1NS"><elem11 xmlns=""/></elem1>
         <elem2 xmlns="elem2NS"/>
         </root>}]
+    $doc selectNodesNamespaces {default2 elem1NS default1 rootdefaultNS}
+    set node [$doc selectNodes default1:root/default2:elem1]
+    set result [list [$node prefix] [$node localName]]
+    set node [$doc selectNodes default1:root/default2:elem1/elem11]
+    lappend result [$node nodeName] [$node namespaceURI]
+    $doc delete
+    set result
+} {{} elem1 elem11 {}}
+
+test domDoc-25.7.1 {selectNodesNamespaces} {
+    set doc [dom parse {<root xmlns="rootdefaultNS">
+        <elem1 xmlns="elem1NS"/>
+        <elem2 xmlns="elem2NS"/>
+        </root>}]
+    $doc documentElement root
+    $root firstChild elem1
+    $doc createElement elem11 elem11
+    $elem1 appendChild $elem11
     $doc selectNodesNamespaces {default2 elem1NS default1 rootdefaultNS}
     set node [$doc selectNodes default1:root/default2:elem1]
     set result [list [$node prefix] [$node localName]]
@@ -1362,6 +1788,264 @@ test domDoc-27.1 {deleteXPathCache} {
     $doc delete
     set result
 } {{} {} {} {}}
+
+test domDoc-28.1 {createElementNS} {
+    set doc [dom createDocument doc]
+    set newElem [$doc createElementNS uri ns:e]
+    $doc documentElement root
+    $root appendChild $newElem
+    set result [$doc asXML -indent none]
+    $doc delete
+    set result
+} {<doc><ns:e xmlns:ns="uri"/></doc>}
+
+test domDoc-28.2 {createElementNS} {
+    set doc [dom createDocument doc]
+    set newElem [$doc createElementNS uri ns:e]
+    $newElem setAttributeNS uri ns:att value
+    $doc documentElement root
+    $root appendChild $newElem
+    set result [$doc selectNodes -namespaces {ns uri} string(/doc/ns:e/@ns:att)]
+    $doc delete
+    set result
+} {value}
+
+test domDoc-28.3 {createElementNS} {
+    set doc [dom createDocument doc]
+    catch {$doc createElementNS "" e} errMsg
+    $doc delete
+    set errMsg
+} {Missing URI in Namespace declaration}
+
+test domDoc-29.1 {asCanonicalXML} {
+    set doc [dom parse -keepEmpties {<?xml version="1.0"?>
+
+<?xml-stylesheet   href="doc.xsl"
+   type="text/xsl"   ?>
+
+<!DOCTYPE doc SYSTEM "doc.dtd">
+
+<doc>Hello, world!<!-- Comment 1 --></doc>
+
+<?pi-without-data     ?>
+
+<!-- Comment 2 -->
+
+<!-- Comment 3 -->}]
+    set result [$doc asCanonicalXML]
+    $doc delete
+    set result
+} {<?xml-stylesheet href="doc.xsl"
+   type="text/xsl"   ?>
+<doc>Hello, world!</doc>
+<?pi-without-data?>}
+
+test domDoc-29.2 {asCanonicalXML} {
+    set doc [dom parse -keepEmpties {<?xml version="1.0"?>
+
+<?xml-stylesheet   href="doc.xsl"
+   type="text/xsl"   ?>
+
+<!DOCTYPE doc SYSTEM "doc.dtd">
+
+<doc>Hello, world!<!-- Comment 1 --></doc>
+
+<?pi-without-data     ?>
+
+<!-- Comment 2 -->
+
+<!-- Comment 3 -->}]
+    set result [$doc asCanonicalXML -comments 1]
+    $doc delete
+    set result
+} {<?xml-stylesheet href="doc.xsl"
+   type="text/xsl"   ?>
+<doc>Hello, world!<!-- Comment 1 --></doc>
+<?pi-without-data?>
+<!-- Comment 2 -->
+<!-- Comment 3 -->}
+
+test domDoc-29.3 {asCanonicalXML} {
+    set doc [dom parse -keepEmpties {<doc>
+   <clean>   </clean>
+   <dirty>   A   B   </dirty>
+   <mixed>
+      A
+      <clean>   </clean>
+      B
+      <dirty>   A   B   </dirty>
+      C
+   </mixed>
+</doc>}]
+    set result [$doc asCanonicalXML]
+    $doc delete
+    set result
+} {<doc>
+   <clean>   </clean>
+   <dirty>   A   B   </dirty>
+   <mixed>
+      A
+      <clean>   </clean>
+      B
+      <dirty>   A   B   </dirty>
+      C
+   </mixed>
+</doc>}
+
+test domDoc-29.5 {asCanonicalXML} {
+    set doc [dom parse -keepEmpties {<!DOCTYPE doc [<!ATTLIST e9 attr CDATA "default">]>
+<doc>
+   <e1   />
+   <e2   ></e2>
+   <e3   name = "elem3"   id="elem3"   />
+   <e4   name="elem4"   id="elem4"   ></e4>
+   <e5 a:attr="out" b:attr="sorted" attr2="all" attr="I'm"
+      xmlns:b="http://www.ietf.org"
+      xmlns:a="http://www.w3.org"
+      xmlns="http://example.org"/>
+   <e6 xmlns="" xmlns:a="http://www.w3.org">
+      <e7 xmlns="http://www.ietf.org">
+         <e8 xmlns="" xmlns:a="http://www.w3.org">
+            <e9 xmlns="" xmlns:a="http://www.ietf.org"/>
+         </e8>
+      </e7>
+   </e6>
+</doc>}]
+    set result [$doc asCanonicalXML]
+    $doc delete
+    set result
+} {<doc>
+   <e1></e1>
+   <e2></e2>
+   <e3 id="elem3" name="elem3"></e3>
+   <e4 id="elem4" name="elem4"></e4>
+   <e5 xmlns="http://example.org" xmlns:a="http://www.w3.org" xmlns:b="http://www.ietf.org" attr="I'm" attr2="all" b:attr="sorted" a:attr="out"></e5>
+   <e6 xmlns:a="http://www.w3.org">
+      <e7 xmlns="http://www.ietf.org">
+         <e8 xmlns="">
+            <e9 xmlns:a="http://www.ietf.org" attr="default"></e9>
+         </e8>
+      </e7>
+   </e6>
+</doc>}
+
+test domDoc-29.6 {asCanonicalXML} {
+    set doc [dom parse -keepEmpties {<!DOCTYPE doc [
+<!ATTLIST normId id ID #IMPLIED>
+<!ATTLIST normNames attr NMTOKENS #IMPLIED>
+]>
+<doc>
+   <text>First line&#x0d;&#10;Second line</text>
+   <value>&#x32;</value>
+   <compute><![CDATA[value>"0" && value<"10" ?"valid":"error"]]></compute>
+   <compute expr='value>"0" &amp;&amp; value&lt;"10" ?"valid":"error"'>valid</compute>
+   <norm attr=' &apos;   &#x20;&#13;&#xa;&#9;   &apos; '/>
+   <normNames attr='   A   &#x20;&#13;&#xa;&#9;   B   '/>
+   <normId id=' &apos;   &#x20;&#13;&#xa;&#9;   &apos; '/>
+</doc>}]
+    set result [$doc asCanonicalXML]
+    $doc delete
+    set result
+} {<doc>
+   <text>First line&#xD;
+Second line</text>
+   <value>2</value>
+   <compute>value&gt;"0" &amp;&amp; value&lt;"10" ?"valid":"error"</compute>
+   <compute expr="value>&quot;0&quot; &amp;&amp; value&lt;&quot;10&quot; ?&quot;valid&quot;:&quot;error&quot;">valid</compute>
+   <norm attr=" '    &#xD;&#xA;&#x9;   ' "></norm>
+   <normNames attr="A &#xD;&#xA;&#x9; B"></normNames>
+   <normId id="' &#xD;&#xA;&#x9; '"></normId>
+</doc>}
+
+proc 29.7 {base system public} {
+    switch $system {
+        "world.txt" {
+            return [list "string" "" "world"]
+        }
+        "earth.gif" {
+            return [list "string" "" ""]
+        }
+        default {
+            error "unexpected system URL '$system'"
+        }
+    }
+}
+
+test domDoc-29.7 {asCanonicalXML} {
+    set doc [dom parse -externalentitycommand 29.7 -keepEmpties {<!DOCTYPE doc [
+<!ATTLIST doc attrExtEnt ENTITY #IMPLIED>
+<!ENTITY ent1 "Hello">
+<!ENTITY ent2 SYSTEM "world.txt">
+<!ENTITY entExt SYSTEM "earth.gif" NDATA gif>
+<!NOTATION gif SYSTEM "viewgif.exe">
+]>
+<doc attrExtEnt="entExt">
+   &ent1;, &ent2;!
+</doc>
+
+<!-- Let world.txt contain "world" (excluding the quotes) -->}]
+    set result [$doc asCanonicalXML]
+    $doc delete
+    set result
+} {<doc attrExtEnt="entExt">
+   Hello, world!
+</doc>}
+
+test domDoc-29.8 {asCanonicalXML} {
+    set doc [dom parse -keepEmpties {<?xml version="1.0" encoding="ISO-8859-1"?>
+<doc>&#169;</doc>}]
+    set result [$doc asCanonicalXML]
+    $doc delete
+    set result
+} "<doc>\u00A9</doc>"
+
+test domDoc-30.1 {cmd argument parsing} {
+    set result [catch {domDoc} errMsg]
+    lappend result $errMsg
+    catch {domDoc foo} errMsg
+    lappend result $errMsg
+} {1 {wrong # args: should be "domDoc doctoken subcommand ?arg ...?"} {wrong # args: should be "domDoc doctoken subcommand ?arg ...?"}}
+
+test domDoc-30.2 {cmd argument parsing} {
+    set storedMode [dom setObjectCommands]
+    dom setObjectCommands token
+    set doc [dom parse {<doc><e/></doc>}]
+    catch {domDoc $doc} result
+    domDoc $doc delete
+    dom setObjectCommands $storedMode
+    set result
+} {wrong # args: should be "domDoc doctoken subcommand ?arg ...?"}
+
+test domDoc-30.3 {cmd argument parsing} -body {
+    set doc [dom parse {<doc><e/></doc>}]
+    catch {$doc} result
+    $doc delete
+    set result
+} -match regexp -result {wrong # args: should be "domDoc[^ ]+ subcommand \?arg ...\?"}
+
+test domDoc-30.4 {cmd argument parsing} -body {
+    set storedMode [dom setObjectCommands]
+    dom setObjectCommands token
+    set doc [dom parse {<doc><e/></doc>}]
+    catch {domDoc $doc invalid-method} result
+    domDoc $doc delete
+    dom setObjectCommands $storedMode
+    set result
+} -match glob -result {bad method "invalid-method": must be *}
+
+test domDoc-30.5 {cmd argument parsing} -body {
+    set doc [dom parse {<doc><e/></doc>}]
+    catch {$doc invalid-method} result
+    $doc delete
+    set result
+} -match glob -result {bad method "invalid-method": must be *}
+
+# test domDoc-29.9 {asCanonicalXML} {
+#     set doc [dom parse -keepEmpties {}]
+#     set result [$doc asCanonicalXML]
+#     $doc delete
+#     set result
+# } {}
 
 # cleanup
 ::tcltest::cleanupTests

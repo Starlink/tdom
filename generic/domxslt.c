@@ -2,16 +2,13 @@
 |   Copyright (c) 2000 Jochen Loewer (loewerj@hotmail.com)
 |-----------------------------------------------------------------------------
 |
-|   $Id: domxslt.c,v 1.119 2008/03/04 21:03:09 rolf Exp $
-|
-|
 |   A XSLT implementation for tDOM, according to the W3C
 |   recommendation (16 Nov 1999).
 |   See http://www.w3.org/TR/1999/REC-xslt-19991116 for details.
 |
 |
 |   The contents of this file are subject to the Mozilla Public License
-|   Version 1.1 (the "License"); you may not use this file except in
+|   Version 2.0 (the "License"); you may not use this file except in
 |   compliance with the License. You may obtain a copy of the License at
 |   http://www.mozilla.org/MPL/
 |
@@ -31,7 +28,7 @@
 |                           document() plus several bug fixes
 |
 |       Fall/Winter 01 Rolf Ade rewrite of xsl:number, xsl:key/key(),
-|                               handling of toplevel var/parameter,
+|                               handling of top-level var/parameter,
 |                               plenty of fixes and enhancements all
 |                               over the place.
 |
@@ -49,16 +46,13 @@
 |
 \---------------------------------------------------------------------------*/
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <math.h>
 #include <limits.h>
-#include <ctype.h>
 #include <locale.h>
+#include <tcl.h>         /* for hash tables */
 #include <dom.h>
 #include <domxpath.h>
 #include <domxslt.h>
-#include <tcl.h>         /* for hash tables */
 
 /*----------------------------------------------------------------------------
 |   Defines
@@ -68,10 +62,16 @@
 #define INITIAL_SIZE_FOR_KEYSETS 10
 
 
+/* #define DEBUG */
 /*----------------------------------------------------------------------------
-|   Macros
+|   Debug Macros
 |
 \---------------------------------------------------------------------------*/
+#ifdef DEBUG
+# define DBG(x) x
+#else
+# define DBG(x) 
+#endif
 #define DBG(x)              
 #define TRACE(x)            DBG(fprintf(stderr,(x)))
 #define TRACE1(x,a)         DBG(fprintf(stderr,(x),(a)))
@@ -80,6 +80,10 @@
 #define TRACE4(x,a,b,c,d)   DBG(fprintf(stderr,(x),(a),(b),(c),(d)))
 #define TRACE5(x,a,b,c,d,e) DBG(fprintf(stderr,(x),(a),(b),(c),(d),(e)))
 
+/*----------------------------------------------------------------------------
+|   Macros
+|
+\---------------------------------------------------------------------------*/
 #define CHECK_RC            if (rc < 0) return rc
 #define CHECK_RC1(x)        if (rc < 0) {FREE((char*)(x)); return rc;}
 #define SET_TAG(t,n,s,v)    if (strcmp(n,s)==0) { t->info = v; return v; }
@@ -198,7 +202,8 @@ typedef struct xsltAttrSet {
     const char * name;
     const char * uri;
     domNode    * content;
-
+    int          inUse;
+    
     struct xsltAttrSet *next;
 
 } xsltAttrSet;
@@ -210,8 +215,8 @@ typedef struct xsltAttrSet {
 typedef struct xsltNodeSet {
     
     domNode       **nodes;
-    int             nr_nodes;
-    int             allocated;
+    domLength       nr_nodes;
+    domLength       allocated;
     
 } xsltNodeSet;
 
@@ -293,19 +298,6 @@ typedef struct xsltVarInProcess
 \-------------------------------------------------------------------------*/
 typedef struct xsltDecimalFormat
 {
-#if TclOnly8Bits
-    char   * name;
-    char   * uri;
-    char     decimalSeparator;
-    char     groupingSeparator;
-    char   * infinity;
-    char     minusSign;
-    char   * NaN;
-    char     percent;
-    char     zeroDigit;
-    char     digit;
-    char     patternSeparator;
-#else 
     char        * name;
     char        * uri;
     Tcl_UniChar   decimalSeparator;
@@ -318,7 +310,6 @@ typedef struct xsltDecimalFormat
     Tcl_UniChar   zeroDigit;
     Tcl_UniChar   digit;
     Tcl_UniChar   patternSeparator;
-#endif /* TclOnly8Bits */
 
     struct xsltDecimalFormat * next;
 
@@ -360,6 +351,8 @@ typedef struct xsltNSAlias
 typedef struct {
 
     xsltTemplate      * templates;
+    int                 nestedApplyTemplates;
+    int                 maxNestedApplyTemplates;
     Tcl_HashTable       namedTemplates;
     Tcl_HashTable       isElementTpls;
     xsltWSInfo          wsInfo;
@@ -440,18 +433,18 @@ typedef struct {
 |
 \-------------------------------------------------------------------------*/
 static int ApplyTemplates ( xsltState *xs, xpathResultSet *context,
-                            domNode *currentNode, int currentPos,
+                            domNode *currentNode, domLength currentPos,
                             domNode *actionNode, xpathResultSet *nodeList,
                             const char *mode, const char *modeURI, 
                             char **errMsg);
 
 static int ApplyTemplate (  xsltState *xs, xpathResultSet *context,
                             domNode *currentNode, domNode *exprContext,
-                            int currentPos, const char *mode, 
+                            domLength currentPos, const char *mode, 
                             const char *modeURI, char **errMsg);
 
 static int ExecActions (xsltState *xs, xpathResultSet *context,
-                        domNode *currentNode, int currentPos,
+                        domNode *currentNode, domLength currentPos,
                         domNode *actionNode,  char **errMsg);
 
 static domDocument * getExternalDocument (Tcl_Interp *interp, xsltState *xs,
@@ -460,7 +453,7 @@ static domDocument * getExternalDocument (Tcl_Interp *interp, xsltState *xs,
                                           const char *href, int isStylesheet,
                                           int fixedXMLSource, char **errMsg);
 
-
+#ifdef DEBUG
 /*----------------------------------------------------------------------------
 |   printXML
 |
@@ -534,7 +527,8 @@ static void printXML (domNode *node, int level, int maxlevel) {
         if (n>8) { fprintf(stderr, "...\n"); return; }
     }
 }
-        
+#endif /* #ifdef DEBUG */
+
 /*----------------------------------------------------------------------------
 |   reportError
 |
@@ -548,7 +542,8 @@ reportError (
     Tcl_DString dStr;
     char buffer[1024];
     const char *baseURI;
-    int  line, column;
+    XML_Size line, column;
+    XML_Index byteIndex;
 
     Tcl_DStringInit (&dStr);
     baseURI = findBaseURI (node);
@@ -557,8 +552,9 @@ reportError (
         Tcl_DStringAppend (&dStr, baseURI, -1);
     }
     if (node->nodeFlags & HAS_LINE_COLUMN) {
-        domGetLineColumn (node, &line, &column);
-        sprintf (buffer, " at line %d, column %d:\n", line, column);
+        domGetLineColumn (node, &line, &column, &byteIndex);
+        sprintf (buffer, " at line %" TDOM_LS_MODIFIER "d, column %"
+                 TDOM_LS_MODIFIER "d:\n", line, column);
         Tcl_DStringAppend (&dStr, buffer, -1);
         Tcl_DStringAppend (&dStr, str, -1);
     } else {
@@ -752,7 +748,6 @@ static int xsltAddExternalDocument (
         fprintf (stderr, "xsltAddExternalDocument: baseURI '%s'\n", baseURI);
         fprintf (stderr, "xsltAddExternalDocument: systemID '%s'\n", str);
     )
-
     found = 0;
     sdoc = xs->subDocs;
     if (str) {
@@ -769,8 +764,8 @@ static int xsltAddExternalDocument (
     }
     if (!found) {
         if (!xs->xsltDoc->extResolver) {
-            *errMsg = tdomstrdup("need resolver Script to include Stylesheet! "
-                                 "(use \"-externalentitycommand\")");
+            *errMsg = tdomstrdup("Need resolver script for document() calls. "
+                                 "(Use \"-externalentitycommand\")");
             return -1;
         }
         extDocument = getExternalDocument (
@@ -821,7 +816,7 @@ static xsltNumberFormat* xsltNumberFormatTokenizer (
         clen = UTF8_CHAR_LEN(*p);
         if (!clen) {
             reportError (xs->currentXSLTNode, "xsl:number: UTF-8 form of"
-                         " character longer than 3 Byte", errMsg);
+                         " character longer than 4 Byte", errMsg);
             return NULL;
         }
         if (clen > 1) {
@@ -849,7 +844,7 @@ static xsltNumberFormat* xsltNumberFormatTokenizer (
     while (*p) {                                 \
         clen = UTF8_CHAR_LEN(*p);                \
         if (!clen) {                             \
-            reportError (xs->currentXSLTNode, "xsl:number: UTF-8 form of character longer than 3 Byte", errMsg); \
+            reportError (xs->currentXSLTNode, "xsl:number: UTF-8 form of character longer than 4 Byte", errMsg); \
             return NULL;                         \
         }                                        \
         if (clen > 1) {                          \
@@ -928,17 +923,18 @@ static xsltNumberFormat* xsltNumberFormatTokenizer (
 static void formatValue (
     xsltNumberFormat *f,
     int              *useFormatToken,
-    int               value,
+    domLength         value,
     Tcl_DString      *str,
     char             *groupingSeparator,
     long              groupingSize,
-    int               addSeperater
+    int               addSeparater
 )
 {
-    int         len, fulllen, gslen, upper = 0, e, m, b, i, z, v;
+    domLength   len, fulllen, gslen, m, i;
+    int         upper = 0, e, b, v, z;
     char        tmp[80], *pt;
     Tcl_DString tmp1;
-    static struct { char *digit; char *ldigit; int value; } RomanDigit[] = {
+    static struct { const char *digit; const char *ldigit; int value; } RomanDigit[] = {
           { "M" , "m" , 1000, },
           { "CM", "cm",  900, },
           { "D" , "d" ,  500, },
@@ -956,13 +952,13 @@ static void formatValue (
 
     switch (f->tokens[*useFormatToken].type) {
     case latin_number:
-        sprintf (tmp, "%d", value);
-        fulllen = len = strlen (tmp);
+        sprintf (tmp, "%" TCL_SIZE_MODIFIER "d", value);
+        fulllen = len = (domLength)strlen (tmp);
         if (f->tokens[*useFormatToken].minlength > fulllen) {
             fulllen = f->tokens[*useFormatToken].minlength;
         }
         if (groupingSeparator) {
-            gslen = strlen (groupingSeparator);
+            gslen = (domLength)strlen (groupingSeparator);
             Tcl_DStringInit (&tmp1);
             if (len < f->tokens[*useFormatToken].minlength) {
                 for (i = 0; i <  f->tokens[*useFormatToken].minlength - len; i++) {
@@ -998,7 +994,7 @@ static void formatValue (
 
     case latin_upper:
         upper = 1;
-        /* fall thru */
+        /* fall through */
     case latin_lower:
         /* Home grown algorithm. (And I'm really not happy with it.)
            Please let rolf@pointsman.de know how to do this better /
@@ -1009,7 +1005,7 @@ static void formatValue (
                What to do? One of the several cases, not mentioned
                by the spec. */
             /* fall back to latin numbers */
-            sprintf (tmp, "%d", value);
+            sprintf (tmp, "%" TCL_SIZE_MODIFIER "d", value);
             break;
         }
         e = 1;
@@ -1023,7 +1019,7 @@ static void formatValue (
         value -= m;
         for (i = 0; i < e; i++) {
             b /= 26;
-            z = value / b;
+            z = (int)(value / b);
             value = value - z*b;
             if (i < e -1) {
                 if (value == 0) {
@@ -1043,7 +1039,7 @@ static void formatValue (
 
     case roman_upper:
         upper = 1;
-        /* fall thru */
+        /* fall through */
     case roman_lower:
         /* Algorithm follows the idear of the converter
            at http://mini.net/cgi-bin/wikit/1749.html */
@@ -1054,7 +1050,7 @@ static void formatValue (
 
         if (value > 3999 || value <= 0) {
             /* fall back to latin numbers */
-            sprintf (tmp, "%d", value);
+            sprintf (tmp, "%" TCL_SIZE_MODIFIER "d", value);
             break;
         }
         if (value == 0) {
@@ -1074,13 +1070,13 @@ static void formatValue (
         break;
 
     default:
-        sprintf (tmp, "%d", value);
+        sprintf (tmp, "%" TCL_SIZE_MODIFIER "d", value);
         break;
     }
-    len = strlen (tmp);
+    len = (domLength)strlen (tmp);
     Tcl_DStringAppend (str, tmp, len);
  appendSeperator:
-    if (addSeperater) {
+    if (addSeparater) {
         if (f->tokens[*useFormatToken].sepStart) {
             Tcl_DStringAppend (str, f->tokens[*useFormatToken].sepStart,
                                f->tokens[*useFormatToken].sepLen);
@@ -1090,7 +1086,7 @@ static void formatValue (
                 Tcl_DStringAppend (str, f->tokens[*useFormatToken-1].sepStart,
                                    f->tokens[*useFormatToken-1].sepLen);
             } else {
-                /* insert default seperator '.' */
+                /* insert default separator '.' */
                 Tcl_DStringAppend (str, ".", 1);
             }
         }
@@ -1103,213 +1099,6 @@ static void formatValue (
 |   xsltFormatNumber
 |
 \---------------------------------------------------------------------------*/
-#if TclOnly8Bits
-static int xsltFormatNumber (
-    double              number,
-    char              * formatStr,
-    xsltDecimalFormat * df,
-    char             ** resultStr,
-    int               * resultLen,
-    char             ** errMsg
-)
-{
-    char *p, prefix[800], suffix[800], s[2400], n[800], f[800];
-    char *negformat = NULL, save = '\0', save1;
-    int i, l, zl, g, nHash, nZero, fHash, fZero, gLen, isNeg;
-/*      struct lconv *lc = NULL;  */
-    char wrongFormat[] = "Unable to interpret format pattern.";
-
-    DBG(fprintf(stderr, "\nformatStr='%s' \n", formatStr);)
-    if (number < 0.0) {
-        isNeg = 1;
-        number *= -1.0;
-    } else {
-        isNeg = 0;
-    }
-    p = formatStr;
-    while (*p) {
-        if (*p == df->patternSeparator) {
-            *p = '\0';
-            negformat = ++p;
-            break;
-        }
-        p++;
-    }
-    /* Check for more than one patternSeparator in the formatStr */
-    while (*p) {
-        if (*p == df->patternSeparator) {
-            *errMsg = tdomstrdup(wrongFormat);
-            return -1;
-        }
-        p++;
-    }
-    p = formatStr;
-
-    i = 0;
-    while (*p 
-           && (*p!=df->zeroDigit) 
-           && (*p!=df->digit) 
-           && (*p!=df->groupingSeparator) 
-           && (*p!=df->decimalSeparator)) {
-        if (i<79) { prefix[i++] = *p; }
-        p++;
-    }
-    prefix[i] = '\0';
-    nHash = nZero = fHash = fZero = 0;
-    gLen = -2222;
-    while (*p) {
-             if (*p==df->digit) {
-                 if (nZero) {*errMsg = tdomstrdup(wrongFormat); return -1;}
-                 nHash++;}
-        else if (*p==df->zeroDigit) { nZero++; }
-        else if (*p==df->groupingSeparator) { gLen=-1; }
-        else break;
-        p++; gLen++;
-    }
-    if (*p && (*p==df->decimalSeparator)) {
-        p++;
-        while (*p && (*p==df->zeroDigit)) { p++; fZero++; }
-        while (*p && (*p==df->digit)) { p++; fHash++; }
-    }
-    i = 0;
-    while (*p) {
-        if (i<79) { suffix[i++] = *p; }
-        p++;
-    }
-    suffix[i] = '\0';
-    if (save) *p = save;
-
-    if (isNeg && negformat) {
-        /* Only prefix and suffix are taken from the second format string */
-        p++;
-        i = 0;
-        while (*p 
-               && *p!=df->zeroDigit
-               && *p!=df->digit 
-               && *p!=df->groupingSeparator 
-               && *p!=df->decimalSeparator) {
-            if (i<79) { prefix[i++] = *p; }
-            p++;
-        }
-        prefix[i] = '\0';
-        while (*p 
-               && ((*p==df->zeroDigit) 
-                   || (*p==df->digit) 
-                   || (*p==df->groupingSeparator) 
-                   || (*p==df->decimalSeparator))) p++;
-        i = 0;
-        while (*p) {
-            if (i<79) { suffix[i++] = *p; }
-            p++;
-        }
-        suffix[i] = '\0';
-    }
-
-    if (isNeg) {
-        if (negformat) {
-            if (prefix[0]=='\0' && suffix[0]=='\0') {
-                prefix[0] = df->minusSign;
-                prefix[1] = '\0';
-            }
-        } else {
-            i = 0;
-            save = prefix[0];
-            prefix[0] = df->minusSign;
-            while (i < 79) {
-                i++;
-                if (save == '\0') {
-                    prefix[i] = save;
-                    break;
-                }
-                save1 = prefix[i];
-                prefix[i] = save;
-                save = save1;
-            }
-            if (i == 79) prefix[79] = '\0';
-        }
-    }
-    if (prefix[0]=='\xc2' && prefix[1]=='\xa4') {
-/*          lc = localeconv(); */
-/*          if (strlen (lc->currency_symbol) > 79 */
-/*              || lc->currency_symbol[0] == '\0') { */
-            prefix[0] = '$';
-            prefix[1] = '\0';
-/*          } else { */
-/*              strcpy (prefix, lc->currency_symbol); */
-/*          } */
-    }
-
-    if (suffix[0] == df->percent) {
-        number *= 100.0;
-    } else 
-    if (suffix[0]=='\xe2' && suffix[1]=='\x80' && suffix[2]=='\xb0') {
-        number *= 1000.0;
-    }
-    
-    if (fHash + fZero == 0) {
-        i = (int) (number+0.5);
-    } else {
-        i = (int) number;
-    }
-    DBG(fprintf(stderr,"normal part nZero=%d i=%d glen=%d\n", nZero, i, gLen);)
-    /* fill in grouping char */
-    if (gLen > 0) {
-        if (i < 0.0) {isNeg = 1; i *= -1;}
-        else isNeg = 0;
-        sprintf(s,"%0*d", nZero, i);
-        l = strlen(s);
-        /* if (l > (nHash+nZero)) { l = nHash+nZero; } */
-        DBG(fprintf(stderr,"s='%s isNeg=%d'\n", s, isNeg);)
-        zl = l + ((l-1) / gLen);
-        DBG(fprintf(stderr, "l=%d zl=%d \n", l, zl);)
-        n[zl--] = '\0';
-        p = s + strlen(s) -1;
-        g = 0;
-        while (zl>=0) {
-            g++;
-            n[zl--] = *p--;
-            if ((g == gLen) && (zl>=1)) {
-                n[zl--] = df->groupingSeparator;
-                g = 0;
-            }
-        }
-        DBG(fprintf(stderr,"s='%s' --> n='%s'\n", s, n);)
-
-    } else {
-        sprintf(n,"%0*d", nZero, i);
-        DBG(fprintf(stderr,"n='%s'\n", n);)
-    }
-
-    DBG(fprintf(stderr, "number=%f Hash=%d fZero=%d \n", number, fHash, fZero);)
-    if ((fHash+fZero) > 0) {
-        i = (int) number;
-        /* format fraction part */
-        if (number >= 0.0) {
-            sprintf(f,"%0.*f", fZero+fHash, number -i);
-        } else {
-            sprintf(f,"%0.*f", fZero+fHash, -1.0 * (number -i) );
-        }
-        l = strlen(f);
-        while (l>0 && fHash>0) {   /* strip not need 0's */
-            if (f[l-1] == '0') {
-                f[l-1]='\0'; l--; fHash--;
-            } else {
-                break;
-            }
-        }
-        DBG(fprintf(stderr, "f='%s'\n", f);)
-        sprintf(s,"%s%s%c%s%s", prefix, n, df->decimalSeparator, &(f[2]), suffix);
-    } else {
-        sprintf(s,"%s%s%s", prefix, n, suffix);
-    }
-    DBG(fprintf(stderr, "returning s='%s' \n\n", s);)
-    *resultStr = tdomstrdup(s);
-    *resultLen = strlen(s);
-    return 0;
-}
-
-#else
-
 static int addCurrencySymbol (
     Tcl_UniChar  *p,
     Tcl_UniChar  *result,
@@ -1354,20 +1143,21 @@ static int xsltFormatNumber (
     char              * formatStr,
     xsltDecimalFormat * df,
     char             ** resultStr,
-    int               * resultLen,
+    domLength         * resultLen,
     char             ** errMsg
 )
 {
     Tcl_UniChar prefix1[800], prefix2[800], suffix1[800], suffix2[800];
     Tcl_UniChar save = '\0', save1, t, *prefix, *suffix, n[800], f[800];
     Tcl_UniChar uniCharNull = '\0';
-    char stmp[240], ftmp[80];
+    char stmp[240], ftmp[80], *tstr;
     char wrongFormat[] = "Unable to interpret format pattern.";
-    int i, j, k, l, zl, g, nHash, nZero, fHash, fZero, gLen, isNeg;
+    domLength l, zl, gLen;
+    int i, j, k, g, nZero, fHash, fZero, isNeg;
     int prefixMinux, percentMul = 0, perMilleMul = 0;
     Tcl_DString  dStr, s;
     Tcl_UniChar *format, *negformat = NULL, *p, *p1;
-    DBG(Tcl_DString dbStr;)
+    DBG(Tcl_DString bStr;)
 
     DBG(fprintf(stderr, "number: '%f'\nformatStr='%s' \n", number, formatStr);)
     prefix1[0] = '\0';
@@ -1430,7 +1220,7 @@ static int xsltFormatNumber (
         p++;
     }
     prefix1[i] = '\0';
-    nHash = nZero = fHash = fZero = 0;
+    nZero = fHash = fZero = 0;
     gLen = -2222;
     while (*p) {
         if (*p==df->digit) {
@@ -1438,7 +1228,6 @@ static int xsltFormatNumber (
                 *errMsg = tdomstrdup(wrongFormat);
                 goto xsltFormatNumberError;
             }
-            nHash++; 
         }
         else if (*p==df->zeroDigit) { nZero++; }
         else if (*p==df->groupingSeparator) { gLen=-1; }
@@ -1590,10 +1379,10 @@ static int xsltFormatNumber (
     } else {
         i = (int) number;
         /* format fraction part */
-        DBG(fprintf(stderr, "formating fraction part: '%f', fZero+fHash: '%d'\n",
+        DBG(fprintf(stderr, "formatting fraction part: '%f', fZero+fHash: '%d'\n",
                     number - i, fZero+fHash);)
         sprintf(ftmp,"%.*f", fZero+fHash, number -i);
-        DBG(fprintf(stderr, "raw formated fraction part: '%s'\n", ftmp);)
+        DBG(fprintf(stderr, "raw formatted fraction part: '%s'\n", ftmp);)
         if (ftmp[0] == '1') {
             i++;
         }
@@ -1603,7 +1392,7 @@ static int xsltFormatNumber (
     /* fill in grouping char */
     if (gLen > 0) {
         sprintf(stmp,"%0*d", nZero, i);
-        l = strlen (stmp);
+        l = (domLength)strlen (stmp);
         for (j = 0; j < l; j++) {
             t = df->zeroDigit + stmp[j] - 48;
             Tcl_DStringAppend (&s, (char*)&t, sizeof (Tcl_UniChar));
@@ -1648,7 +1437,7 @@ static int xsltFormatNumber (
         )
     } else {
         sprintf(stmp,"%0*d", nZero, i);
-        l = strlen (stmp);
+        l = (domLength)strlen (stmp);
         for (j = 0; j < l; j++) {
             n[j] = df->zeroDigit + (int) stmp[j] - 48;
         }
@@ -1663,7 +1452,7 @@ static int xsltFormatNumber (
     DBG(fprintf(stderr, "number=%f fHash=%d fZero=%d \n", number, fHash, 
                 fZero);)
     if ((fHash+fZero) > 0) {
-        l = strlen(ftmp);
+        l = (domLength)strlen(ftmp);
         while (l>0 && fHash>0) {   /* strip not need 0's */
             if (ftmp[l-1] == '0') {
                 ftmp[l-1]='\0'; l--; fHash--;
@@ -1722,15 +1511,14 @@ static int xsltFormatNumber (
         Tcl_DStringFree (&dbStr);
     )
     Tcl_DStringSetLength (&dStr, 0);
-    *resultStr = tdomstrdup(
-        Tcl_UniCharToUtfDString(
-            (Tcl_UniChar*)Tcl_DStringValue (&s),
-            Tcl_UniCharLen((Tcl_UniChar*)Tcl_DStringValue(&s)), &dStr
-            )
+    tstr = Tcl_UniCharToUtfDString(
+        (Tcl_UniChar*)Tcl_DStringValue (&s),
+        Tcl_UniCharLen((Tcl_UniChar*)Tcl_DStringValue(&s)), &dStr
         );
+    *resultStr = tdomstrdup(tstr);
     Tcl_DStringFree (&dStr);
     Tcl_DStringFree (&s);
-    *resultLen = strlen(*resultStr);
+    *resultLen = (domLength)strlen(*resultStr);
     return 0;
 
  xsltFormatNumberError:
@@ -1739,11 +1527,8 @@ static int xsltFormatNumber (
     return -1;
 }
 
-#endif /* TclOnly8Bits */
-
-
 static xsltNodeSet *
-createXsltNodeSet () 
+createXsltNodeSet (void) 
 {
     xsltNodeSet * ns;
 
@@ -1768,7 +1553,7 @@ static void nsAddNode (
     domNode *node 
     ) 
 {
-    int insertIndex, i;
+    domLength insertIndex, i;
     
     insertIndex = ns->nr_nodes;
     for (i = ns->nr_nodes - 1; i >= 0; i--) {
@@ -1886,7 +1671,7 @@ static int buildKeyInfoForDoc (
             node = (domNode*) node->firstAttr;
             continue;
         }
-        if ((node->nodeType == ATTRIBUTE_NODE)) {
+        if (node->nodeType == ATTRIBUTE_NODE) {
             if (((domAttrNode*)node)->nextSibling) {
                 node = (domNode*) ((domAttrNode*)node)->nextSibling;
                 continue;
@@ -1922,10 +1707,10 @@ static int buildKeyInfoForDoc (
 \---------------------------------------------------------------------------*/
 static void sortNodeSetByNodeNumber(
     domNode *nodes[],
-    int      n
+    domLength n
 )
 {
-    int i, j, ln, rn;
+    domLength i, j, ln, rn;
     domNode *tmp;
 
     while (n > 1) {
@@ -1976,7 +1761,8 @@ static void StripXMLSpace (
 )
 {
     domNode       *child, *newChild, *parent;
-    int            i, len, onlySpace, found, strip;
+    size_t         i, len;
+    int            onlySpace, found, strip;
     char          *p, prefix[MAX_PREFIX_LEN];
     const char    *localName;
     double        *f;
@@ -2094,7 +1880,7 @@ static int xsltXPathFuncs (
     void            * clientData,
     char            * funcName,
     domNode         * ctxNode,
-    int               ctxPos,
+    domLength         ctxPos,
     xpathResultSet  * ctx,
     domNode         * exprContext,
     int               argc,
@@ -2107,7 +1893,8 @@ static int xsltXPathFuncs (
     char              * keyId, *filterValue, *str = NULL;
     char                prefix[MAX_PREFIX_LEN];
     const char        * localName, *baseURI, *nsStr;
-    int                 rc, i, len, NaN, freeStr, x;
+    int                 rc, NaN, freeStr;
+    domLength           i, len, x;
     double              n;
     xsltNodeSet       * keyValues;
     Tcl_HashEntry     * h;
@@ -2397,7 +2184,7 @@ static int xsltXPathFuncs (
                         nsStr = str;
                     }
                     if (*nsStr == '\0') {
-                        FREE(str);
+                        if (freeStr) FREE(str);
                         freeStr = 0;
                         nsStr = baseURI;
                     }
@@ -2454,7 +2241,7 @@ static int evalXPath (
     xsltState       * xs,
     xpathResultSet  * context,
     domNode         * currentNode,
-    int               currentPos,
+    domLength         currentPos,
     char            * xpath,
     xpathResultSet  * rs,
     char           ** errMsg
@@ -2511,27 +2298,13 @@ static int nodeGreater (
 )
 {
     int             rc;
-#if TclOnly8Bits == 0
     char           *strAptr, *strBptr;
-    int             lenA, lenB, len;
+    domLength       lenA, lenB, len;
     Tcl_UniChar     unicharA, unicharB;
-#endif
 
     *greater = 0;
 
     if (typeText) {
-
-#if TclOnly8Bits
-        /* TODO: this only works for 7 bit ASCII */
-        rc = STRCASECMP(strA, strB);
-        if (rc == 0) {
-            rc = strcmp (strA, strB);
-            if (!upperFirst) {
-                rc *= -1;
-            }
-        }
-DBG(   fprintf(stderr, "nodeGreater %d <-- strA='%s' strB='%s'\n", rc, strA, strB);)
-#else
         lenA = Tcl_NumUtfChars (strA, -1);
         lenB = Tcl_NumUtfChars (strB, -1);
         len = (lenA < lenB ? lenA : lenB);
@@ -2558,7 +2331,6 @@ DBG(   fprintf(stderr, "nodeGreater %d <-- strA='%s' strB='%s'\n", rc, strA, str
                 rc *= -1;
             }
         }
-#endif
         if (asc) *greater = (rc > 0);
             else *greater = (rc < 0);
 
@@ -2591,18 +2363,19 @@ static int fastMergeSort (
     int         asc,
     int         upperFirst,
     domNode   * a[],
-    int       * posa,
+    domLength * posa,
     domNode   * b[],
-    int       * posb,
+    domLength * posb,
     char     ** vs,
     double    * vd,
     char     ** vstmp,
     double    * vdtmp,
-    int         size,
+    domLength   size,
     char     ** errMsg
 ) {
     domNode *tmp;
-    int tmpPos, lptr, rptr, middle, i, j, gt, rc;
+    domLength tmpPos, lptr, rptr, middle, i, j;
+    int gt, rc;
     char    *tmpVs;
     double   tmpVd;
 
@@ -2679,7 +2452,7 @@ static int fastMergeSort (
         }
     }
     memcpy(a,    b,     size*sizeof(domNode*));
-    memcpy(posa, posb,  size*sizeof(int*));
+    memcpy(posa, posb,  size*sizeof(domLength));
     memcpy(vs,   vstmp, size*sizeof(char*));
     memcpy(vd,   vdtmp, size*sizeof(double));
     return 0;
@@ -2690,21 +2463,21 @@ static int sortNodeSetFastMerge(
     int         asc,
     int         upperFirst,
     domNode   * nodes[],
-    int         n,
+    domLength   n,
     char     ** vs,
     double    * vd,
-    int       * pos,
+    domLength * pos,
     char     ** errMsg
 )
 {
     domNode **b;
-    int      *posb;
+    domLength *posb;
     char    **vstmp;
     double   *vdtmp;
     int       rc;
 
     b = (domNode **)MALLOC(n * sizeof(domNode *));
-    posb = (int *)MALLOC(n * sizeof(int));
+    posb = (domLength *)MALLOC(n * sizeof(domLength));
     vstmp = (char **)MALLOC(sizeof (char *) * n);
     vdtmp = (double *)MALLOC(sizeof (double) * n);
 
@@ -2727,7 +2500,7 @@ static int xsltSetVar (
     char            * variableName,
     xpathResultSet  * context,
     domNode         * currentNode,
-    int               currentPos,
+    domLength         currentPos,
     char            * select,
     domNode         * actionNode,
     int               active,
@@ -2754,8 +2527,7 @@ static int xsltSetVar (
             xpathRSInit (&rs);
             rsSetString (&rs, "");
         } else {
-            fragmentNode = domNewElementNode(xs->resultDoc, "",
-                                             ELEMENT_NODE);
+            fragmentNode = domNewElementNode(xs->resultDoc, "");
             savedLastNode = xs->lastNode;
             xs->lastNode = fragmentNode;
             /* process the children as well */
@@ -2947,7 +2719,9 @@ static int xsltGetVar (
                in the list, shouldn't it? */
             varInProcess = xs->varsInProcess;
             if (varInProcess != &thisVarInProcess) {
-                domPanic ("error in top level vars processing");
+                reportError (topLevelVar->node, "Error in top level"
+                             " vars processing.", errMsg);
+                return XPATH_EVAL_ERR;
             }
             xs->varsInProcess = varInProcess->next;
             xs->currentXSLTNode = savedCurrentXSLTNode;
@@ -3091,7 +2865,7 @@ static int xsltAddTemplate (
 )
 {
     xsltTemplate  *tpl, *t;
-    char          *prioStr, *str, prefix[MAX_PREFIX_LEN];
+    char          *prioStr, *str, prefix[MAX_PREFIX_LEN], *tailptr;
     const char    *localName;
     int            rc, hnew;
     domNS         *ns;
@@ -3174,17 +2948,19 @@ static int xsltAddTemplate (
         domSplitQName (str, prefix, &localName);
         if (prefix[0] != '\0') {
             ns = domLookupPrefix (node, prefix);
-            if (!ns) {
+            if (ns) {
+                tpl->modeURI = ns->uri;
+            } else {
                 reportError (node, "The prefix of the \"mode\" attribute value"
                              " isn't bound to a namespace.", errMsg);
                 rc = -1;
             }
-            tpl->modeURI = ns->uri;
         }
         tpl->mode = localName;
         if (rc < 0) {
-            /* If the template has a name attribute, it is already stored in
-               in the namedTemplates hash table and will be freed. */
+            /* If the template has a name attribute, it is already
+             * stored in the namedTemplates hash table and will be
+             * freed. */
             if (!tpl->name) {
                 FREE ((char*)tpl);
             }
@@ -3198,8 +2974,17 @@ static int xsltAddTemplate (
 
     prioStr = getAttr(node,"priority", a_prio);
     if (prioStr) {
-        tpl->prio = (double)atof(prioStr);
-    } 
+        tpl->prio = strtod (prioStr, &tailptr);
+        if (tpl->prio == 0.0 && prioStr == tailptr) {
+            /* If the template has a name attribute, it is already
+             * stored in the namedTemplates hash table and will be
+             * freed. */
+            if (!tpl->name) {
+                FREE ((char*)tpl);
+            }
+            return -1;
+        }
+    }
     
     sDoc = xs->subDocs;
     while (sDoc) {
@@ -3208,7 +2993,7 @@ static int xsltAddTemplate (
     }
     tpl->sDoc = sDoc;
     
-    TRACE1("compiling XPATH '%s' ...\n", tpl->match);
+    TRACE1("compiling XPath '%s' ...\n", tpl->match);
     if (tpl->match) {
         rc = xpathParse(tpl->match, node, XPATH_TEMPMATCH_PATTERN, NULL, NULL,
                         &(tpl->freeAst), errMsg);
@@ -3220,13 +3005,13 @@ static int xsltAddTemplate (
         if (rc < 0) {
             if (tpl->name) {
                 /* The template is already stored in the namedTemplates
-                   hash table. Therefor we don't free tpl here, but
+                   hash table. Therefore, we don't free tpl here, but
                    set tpl->match to NULL, which ensures, that the
                    tpl will be freed while the namedTemplates hash table
-                   is cleand up. */
+                   is cleaned up. */
                 tpl->match = NULL;
             } else {
-                free ((char*)tpl);
+                FREE ((char*)tpl);
             }
             return rc;
         }
@@ -3243,7 +3028,7 @@ static int ExecUseAttributeSets (
     xsltState         * xs,
     xpathResultSet    * context,
     domNode           * currentNode,
-    int                 currentPos,
+    domLength           currentPos,
     domNode           * actionNode,
     char              * styles,
     char             ** errMsg
@@ -3283,17 +3068,34 @@ static int ExecUseAttributeSets (
                 }
             }
             if (rc) {
+                if (attrSet->inUse) {
+                    attrSet->inUse = 0;
+                    *pc = save;
+                    reportError(actionNode, "Circular reference "
+                                "to attribute set", errMsg);
+                    return -1;
+                }
+                attrSet->inUse = 1;
                 str = getAttr (attrSet->content, "use-attribute-sets",
                                a_useAttributeSets);
                 if (str) {
                     rc = ExecUseAttributeSets (xs, context, currentNode,
                                                currentPos, attrSet->content,
                                                str, errMsg);
-                    CHECK_RC;
+                    if (rc < 0) {
+                        attrSet->inUse = 0;
+                        *pc = save;
+                        return rc;
+                    }
                 }
                 rc = ExecActions(xs, context, currentNode, currentPos,
                                  attrSet->content->firstChild, errMsg);
-                CHECK_RC;
+                attrSet->inUse = 0;
+                if (rc < 0) {
+                    attrSet->inUse = 0;
+                    *pc = save;
+                    return rc;
+                }
             }
             attrSet = attrSet->next;
         }
@@ -3310,7 +3112,7 @@ static int evalAttrTemplates (
     xsltState       * xs,
     xpathResultSet  * context,
     domNode         * currentNode,
-    int               currentPos,
+    domLength         currentPos,
     char            * str,
     char           ** out,
     char           ** errMsg
@@ -3318,7 +3120,8 @@ static int evalAttrTemplates (
 {
     xpathResultSet  rs;
     char           *tplStart = NULL, *tplResult, *pc, literalChar;
-    int             rc, aLen, inTpl = 0, p = 0, inLiteral = 0;
+    domLength       aLen, p = 0;
+    int             rc, inTpl = 0, inLiteral = 0;
 
     aLen = 500;
     *out = MALLOC(aLen);
@@ -3413,7 +3216,7 @@ static int setParamVars (
     xsltState       * xs,
     xpathResultSet  * context,
     domNode         * currentNode,
-    int               currentPos,
+    domLength         currentPos,
     domNode         * actionNode,
     char           ** errMsg
 )
@@ -3465,17 +3268,20 @@ static int doSortActions (
     domNode         * actionNode,
     xpathResultSet  * context,
     domNode         * currentNode,
-    int               currentPos,
+    domLength         currentPos,
     char           ** errMsg
 )
 {
     domNode       *child;
-    char          *str, *evStr, *select, *lang;
+    char          *str, *evStr, *select;
+    /* todo */
+    /* char       *lang; */
     char         **vs = NULL;
     char           prefix[MAX_PREFIX_LEN];
     const char    *localName;
     double        *vd = NULL;
-    int            rc = 0, typeText, ascending, upperFirst, *pos = NULL, i, NaN;
+    int            rc = 0, typeText, ascending, upperFirst, NaN;
+    domLength      i, *pos = NULL;
     xpathResultSet rs;
 
     child = actionNode->lastChild; /* do it backwards, so that multiple sort
@@ -3550,13 +3356,17 @@ static int doSortActions (
                     FREE(evStr);
                 }
                 /* jcl: TODO */
-                lang = getAttr(child, "lang", a_lang);
+                /* lang = getAttr(child, "lang", a_lang); */
+                /* The getAttr call should be done, to set attr->info
+                   to the attribute type for faster checks in further
+                   runs */
+                getAttr(child, "lang", a_lang);
 
                 TRACE4("sorting with '%s' typeText %d ascending %d nodeSetLen=%d\n",
                        select, typeText, ascending, nodelist->nr_nodes);
                 CHECK_RC;
                 if (!pos)
-                    pos = (int*)MALLOC(sizeof(int) * nodelist->nr_nodes);
+                    pos = (domLength*)MALLOC(sizeof(int) * nodelist->nr_nodes);
                 for (i=0; i<nodelist->nr_nodes;i++) pos[i] = i;
 
                 xs->currentXSLTNode = child;
@@ -3611,14 +3421,14 @@ static int xsltNumber (
     xsltState       * xs,
     xpathResultSet  * context,
     domNode         * currentNode,
-    int               currentPos,
+    domLength         currentPos,
     domNode         * actionNode,
     char           ** errMsg
 )
 {
     xpathResultSet    rs;
-    int               rc, vs[20], NaN, hnew, i, useFormatToken, vVals = 0;
-    int              *v, *vd = NULL;
+    int               rc, NaN, hnew, i, useFormatToken;
+    domLength         vs[20], *v, *vd = NULL, vVals = 0;
     long              groupingSize = 0;
     char             *value, *level, *count, *from, *str, *str1, *format;
     char             *groupingSeparator = NULL, *groupingSizeStr = NULL;
@@ -3657,7 +3467,7 @@ static int xsltNumber (
                 /* This covers both cases: non integer value after evaluation
                    and wrong (<= 0) integer value. */
                 reportError (actionNode, "The value of \"grouping-size\" must"
-                             " evaluate to a positiv integer.", errMsg);
+                             " evaluate to a positive integer.", errMsg);
                 goto xsltNumberError;
             }
         }
@@ -3671,7 +3481,7 @@ static int xsltNumber (
         vVals = 1;
         v[0] = xpathRound(xpathFuncNumber( &rs, &NaN ));
         /* MARK recoverable error */
-        /* This is one of the not so satisfying corners of the xslt
+        /* This is one of the not so satisfying corners of the XSLT
          * rec. The rec doesn't say, what to do, if the value isn't a
          * (finit) number. E24 from the erratas doesn't makes things
          * much better - a little bit dubious wording and a not very
@@ -3698,9 +3508,14 @@ static int xsltNumber (
         } else {
             Tcl_DStringInit (&dStr);
             if (currentNode->nodeType == ELEMENT_NODE) {
-                /* TODO: This is wrong. Instead this should use the
-                   "expanded-name" of the current node. */
-                Tcl_DStringAppend (&dStr, currentNode->nodeName, -1);
+                if (!currentNode->parentNode &&
+                    currentNode == currentNode->ownerDocument->rootNode) {
+                    Tcl_DStringAppend (&dStr, "/", 1);
+                } else {
+                    /* TODO: This is wrong. Instead this should use the
+                       "expanded-name" of the current node. */
+                    Tcl_DStringAppend (&dStr, currentNode->nodeName, -1);
+                }
             } else 
             if (currentNode->nodeType == ATTRIBUTE_NODE) {
                 Tcl_DStringAppend (&dStr, "@", 1);
@@ -3809,7 +3624,7 @@ static int xsltNumber (
                 else node = node->parentNode;
             }
             if (rs.nr_nodes > 20) {
-                vd = (int *)MALLOC(sizeof (int) * rs.nr_nodes);
+                vd = (domLength *)MALLOC(sizeof (domLength) * rs.nr_nodes);
                 v = vd;
             }
             vVals = rs.nr_nodes;
@@ -3905,7 +3720,7 @@ static int ExecAction (
     xsltState       * xs,
     xpathResultSet  * context,
     domNode         * currentNode,
-    int               currentPos,
+    domLength         currentPos,
     domNode         * actionNode,
     char           ** errMsg
 )
@@ -3923,8 +3738,9 @@ static int ExecAction (
     xpathResultSet  rs, nodeList;
     char           *str, *str2, *select, *pc, *nsAT, *out;
     const char     *mode, *modeURI, *localName, *uri, *nsStr;
-    char            prefix[MAX_PREFIX_LEN];
-    int             rc, b, i, len, terminate, chooseState, disableEsc = 0;
+    char            prefix[MAX_PREFIX_LEN], tmpErr[200];
+    int             rc, b, i, terminate, chooseState, disableEsc = 0;
+    domLength       len;
     double          currentPrio, currentPrec;
     Tcl_HashEntry  *h;
 
@@ -3988,9 +3804,9 @@ static int ExecAction (
                     for (tpl = (xsltTemplate *) Tcl_GetHashValue (h);
                          tpl != NULL;
                          tpl = tpl->next) {
-                        if (tpl->precedence > xs->currentTplRule->precedence
+                        if (tpl->precedence >= xs->currentTplRule->precedence
                             || tpl == xs->currentTplRule) continue;
-                        TRACE3("find element tpl match='%s' mode='%s' name='%s'\n",
+                        TRACE3("testing element tpl match='%s' mode='%s' name='%s'\n",
                                tpl->match, tpl->mode, tpl->name);
                         TRACE4("tpl has prio='%f' precedence='%f'\n", tpl->prio, tpl->precedence, currentPrio, currentPrec);
                         rc = xpathMatches ( tpl->ast, actionNode, currentNode,
@@ -4011,7 +3827,7 @@ static int ExecAction (
 
             TRACE2("apply-imports: current template precedence='%f' mode='%s'\n", xs->currentTplRule->precedence, xs->currentTplRule->mode);
             for (tpl = xs->templates; tpl != NULL; tpl = tpl->next) {
-                TRACE4("find tpl match='%s' mode='%s' modeURI='%s' name='%s'\n",
+                TRACE4("testing tpl match='%s' mode='%s' modeURI='%s' name='%s'\n",
                        tpl->match, tpl->mode, tpl->modeURI, tpl->name);
                 /* exclude those, which don't match the current mode
                    and the currentTplRule */
@@ -4247,7 +4063,7 @@ static int ExecAction (
 
             savedLastNode = xs->lastNode;
             xs->lastNode  = domNewElementNode (xs->resultDoc,
-                                               "container", ELEMENT_NODE);
+                                               "container");
             xsltPushVarFrame (xs);
             rc = ExecActions(xs, context, currentNode, currentPos,
                              actionNode->firstChild, errMsg);
@@ -4277,7 +4093,6 @@ static int ExecAction (
 
         case callTemplate:
             tplChoosen = NULL;
-            currentPrec = INT_MIN;
             str = getAttr(actionNode, "name", a_name);
             if (!str) {
                 reportError (actionNode, "xsl:call-template must have a"
@@ -4309,7 +4124,7 @@ static int ExecAction (
             }
             if (!h) {
                 reportError (actionNode, "xsl:call-template calls a non"
-                             " existend template!", errMsg);
+                             " existing template!", errMsg);
                 return -1;
             } 
             tplChoosen = (xsltTemplate *) Tcl_GetHashValue (h);
@@ -4416,7 +4231,7 @@ static int ExecAction (
             break;
 
         case comment:
-            fragmentNode = domNewElementNode(xs->resultDoc, "", ELEMENT_NODE);
+            fragmentNode = domNewElementNode(xs->resultDoc, "");
             savedLastNode = xs->lastNode;
             xs->lastNode = fragmentNode;
             xsltPushVarFrame (xs);
@@ -4436,7 +4251,7 @@ static int ExecAction (
             }
             str = xpathGetStringValue (fragmentNode, &len);
             if (!domIsComment (str)) {
-                reportError (actionNode, "Invalide comment value", errMsg);
+                reportError (actionNode, "Invalid comment value", errMsg);
                 domDeleteNode (fragmentNode, NULL, NULL);
                 FREE(str);
                 return -1;
@@ -4456,11 +4271,8 @@ static int ExecAction (
             if (currentNode->nodeType == TEXT_NODE) {
                 DBG(fprintf(stderr, "node is TEXT_NODE \n");)
                 tnode = (domTextNode*)currentNode;
-                n = (domNode*)
-                    domAppendNewTextNode(xs->lastNode,
-                                         tnode->nodeValue,
-                                         tnode->valueLength,
-                                         TEXT_NODE, 0);
+                domAppendNewTextNode(xs->lastNode, tnode->nodeValue,
+                                     tnode->valueLength, TEXT_NODE, 0);
             } else
             if (currentNode->nodeType == ELEMENT_NODE) {
                 DBG(fprintf(stderr, "node is ELEMENT_NODE \n");)
@@ -4502,10 +4314,8 @@ static int ExecAction (
             if (currentNode->nodeType == COMMENT_NODE) {
                 DBG(fprintf(stderr, "node is COMMENT_NODE \n");)
                 tnode = (domTextNode *)currentNode;
-                n = (domNode *) domAppendNewTextNode (xs->lastNode,
-                                                      tnode->nodeValue,
-                                                      tnode->valueLength,
-                                                      COMMENT_NODE, 0);
+                domAppendNewTextNode (xs->lastNode, tnode->nodeValue,
+                                      tnode->valueLength, COMMENT_NODE, 0);
             } else
             if (currentNode->nodeType == ATTRIBUTE_NODE) {
                 DBG(fprintf(stderr, "node is ATTRIBUTE_NODE \n");)
@@ -4548,12 +4358,18 @@ static int ExecAction (
             if (rs.type == xNodeSetResult) {
                 for (i=0; i<rs.nr_nodes; i++) {
                     if (rs.nodes[i]->nodeType == ATTRIBUTE_NODE) {
+                        if (xs->lastNode->firstChild) {
+                            /* Adding an Attribute to an element after
+                               children have been added to it is an error.
+                               Ignore the attribute. */
+                            continue;
+                        }
                         attr = (domAttrNode*)rs.nodes[i];
                         if (attr ->nodeFlags & IS_NS_NODE) {
-                            /* If someone selects explicitely namespace nodes
-                               to copy-of with e.g namespace::* (remember: @*
+                            /* If someone selects explicitly namespace nodes
+                               to copy-of with e.g. namespace::* (remember: @*
                                doesn't select namespace nodes), we must this
-                               handle seperately.*/
+                               handle separately.*/
                             /* The xmlns:xml namespace node will always
                                be in scope, but never needed to be copied,
                                because the result tree will also always
@@ -4600,7 +4416,7 @@ static int ExecAction (
             } else {
                 str = xpathFuncString( &rs );
                 TRACE1("copyOf: xpathString='%s' \n", str);
-                domAppendNewTextNode(xs->lastNode, str, strlen(str),
+                domAppendNewTextNode(xs->lastNode, str, (domLength)strlen(str),
                                      TEXT_NODE, 0);
                 FREE(str);
             }
@@ -4609,7 +4425,7 @@ static int ExecAction (
 
         case decimalFormat: 
             reportError (actionNode, "xsl:decimal-format is only allowed"
-                         " at toplevel.", errMsg);
+                         " at top-level.", errMsg);
             return -1;
 
         case element:
@@ -4624,7 +4440,7 @@ static int ExecAction (
             rc = evalAttrTemplates( xs, context, currentNode, currentPos,
                                     str, &str2, errMsg);
             CHECK_RC;
-            if (!domIsNAME (str2)) {
+            if (!domIsQNAME (str2)) {
                 reportError (actionNode, "xsl:element: Element name is not a"
                              " valid QName.", errMsg);
                 FREE(str2);
@@ -4787,15 +4603,15 @@ static int ExecAction (
             break;
 
         case import:
-            reportError (actionNode, "xsl:import is only allowed at toplevel.",
+            reportError (actionNode, "xsl:import is only allowed at top-level.",
                          errMsg);
             return -1;
         case include:
             reportError (actionNode, "xsl:include is only allowed at"
-                         " toplevel.", errMsg);
+                         " top-level.", errMsg);
             return -1;
         case key:
-            reportError (actionNode, "xsl:key is only allowed at toplevel.", 
+            reportError (actionNode, "xsl:key is only allowed at top-level.", 
                          errMsg);
             return -1;
 
@@ -4805,12 +4621,11 @@ static int ExecAction (
             else if (strcmp (str, "yes") == 0) terminate = 1;
             else if (strcmp (str, "no")  == 0) terminate = 0;
             else {
-                reportError (actionNode, "Value for terminate should equal"
-                             " 'yes' or 'no'", errMsg);
+                reportError (actionNode, "Allowed values for the 'terminate'"
+                             "attribute: 'yes' or 'no'", errMsg);
                 return -1;
             }
-            fragmentNode = domNewElementNode(xs->resultDoc, "",
-                                             ELEMENT_NODE);
+            fragmentNode = domNewElementNode(xs->resultDoc, "");
             savedLastNode = xs->lastNode;
             xs->lastNode = fragmentNode;
             xsltPushVarFrame (xs);
@@ -4820,7 +4635,7 @@ static int ExecAction (
             CHECK_RC;
 
             str2 = xpathGetStringValue(fragmentNode, &len);
-            xs->xsltMsgCB (xs->xsltMsgClientData, str2, len, terminate);
+            rc = xs->xsltMsgCB (xs->xsltMsgClientData, str2, len, terminate);
             FREE(str2);
             xs->lastNode = savedLastNode;
             domDeleteNode (fragmentNode, NULL, NULL);
@@ -4829,11 +4644,20 @@ static int ExecAction (
                              " \"terminate\"=\"yes\"", errMsg);
                 return -1;
             }
-            return 0;
-
+            switch (rc) {
+            case 0: return 0;
+            case 3: 
+                reportError (actionNode, "", errMsg);
+                return -1;
+            default:
+                sprintf (tmpErr, "Error while executing message callback."
+                         " Message callback result code: %d", rc);
+                reportError (actionNode, tmpErr, errMsg);
+                return -1;
+            }
         case namespaceAlias: 
             reportError (actionNode, "xsl:namespaceAlias is only allowed"
-                         " at toplevel.", errMsg);
+                         " at top-level.", errMsg);
             return -1;
 
         case number:
@@ -4899,14 +4723,17 @@ static int ExecAction (
                              " missing mandatory attribute \"name\".", errMsg);
                 return -1;
             }
-            fragmentNode = domNewElementNode(xs->resultDoc, "", ELEMENT_NODE);
+            fragmentNode = domNewElementNode(xs->resultDoc, "");
             savedLastNode = xs->lastNode;
             xs->lastNode = fragmentNode;
             xsltPushVarFrame (xs);
             rc = ExecActions(xs, context, currentNode, currentPos,
                              actionNode->firstChild, errMsg);
             xsltPopVarFrame (xs);
-            CHECK_RC;
+            if (rc < 0) {
+                FREE (str2);
+                return rc;
+            }
             child = fragmentNode->firstChild;
             while (child) {
                 if (child->nodeType != TEXT_NODE) {
@@ -4921,7 +4748,7 @@ static int ExecAction (
             }
             str = xpathGetStringValue (fragmentNode, &len);
             if (!domIsPIValue (str)) {
-                reportError (actionNode, "Invalide processing instruction "
+                reportError (actionNode, "Invalid processing instruction "
                              "value", errMsg);
                 domDeleteNode (fragmentNode, NULL, NULL);
                 FREE(str);
@@ -4931,7 +4758,7 @@ static int ExecAction (
             xs->lastNode = savedLastNode;
             
             n = (domNode*)domNewProcessingInstructionNode( 
-                xs->resultDoc, str2, strlen(str2), str, len);
+                xs->resultDoc, str2, (domLength)strlen(str2), str, len);
             domAppendChild(xs->lastNode, n);
             domDeleteNode (fragmentNode, NULL, NULL);
             FREE(str2);
@@ -4978,7 +4805,7 @@ static int ExecAction (
                 DBG(rsPrint(&rs));
                 str = xpathFuncString( &rs );
                 TRACE1("valueOf: xpathString='%s' \n", str);
-                domAppendNewTextNode(xs->lastNode, str, strlen(str),
+                domAppendNewTextNode(xs->lastNode, str, (domLength)strlen(str),
                                      TEXT_NODE, disableEsc);
                 xpathRSFree( &rs );
                 FREE(str);
@@ -5065,8 +4892,8 @@ static int ExecAction (
             while (n) {
                 attr = n->firstAttr;
                 while (attr && (attr->nodeFlags & IS_NS_NODE)) {
-                    /* xslt namespace isn't copied */
-                    /* Well, xslt implementors doesn't seem to agree
+                    /* XSLT namespace isn't copied */
+                    /* Well, XSLT implementers doesn't seem to agree
                        at which point this rule out of the second paragraph
                        of 7.1.1 must be applied: before or after applying
                        the namespace aliases (or, in other words: is this
@@ -5141,7 +4968,7 @@ static int ExecAction (
                element is in a namespace, that should be excluded. We
                follow saxon and xalan, which both add the namespace of
                the literal result element always to the result tree,
-               to ensure, that the result tree is conform to the XML
+               to ensure that the result tree is conform to the XML
                namespace recommendation. */
             if (actionNode->namespace) {
                 ns = actionNode->ownerDocument->namespaces[actionNode->namespace-1];
@@ -5234,7 +5061,7 @@ static int ExecActions (
     xsltState       * xs,
     xpathResultSet  * context,
     domNode         * currentNode,
-    int               currentPos,
+    domLength         currentPos,
     domNode         * actionNode,
     char           ** errMsg
 )
@@ -5270,7 +5097,7 @@ static int ApplyTemplate (
     xpathResultSet * context,
     domNode        * currentNode,
     domNode        * exprContext,
-    int              currentPos,
+    domLength        currentPos,
     const char     * mode,
     const char     * modeURI,
     char          ** errMsg
@@ -5362,7 +5189,7 @@ static int ApplyTemplate (
             continue; /* doesn't match mode */
         }
         TRACE4("tpl has prio='%f' precedence='%f', currentPrio='%f', currentPrec='%f'\n", tpl->prio, tpl->precedence, currentPrio, currentPrec);
-        /* According to xslt rec 5.5: First test precedence */
+        /* According to XSLT rec 5.5: First test precedence */
         if (tpl->precedence < currentPrec) break;
         if (tpl->precedence == currentPrec) {
             if (tpl->prio < currentPrio) break;
@@ -5448,7 +5275,7 @@ static int ApplyTemplates (
     xsltState      * xs,
     xpathResultSet * context,
     domNode        * currentNode,
-    int              currentPos,
+    domLength        currentPos,
     domNode        * actionNode,
     xpathResultSet * nodeList,
     const char     * mode,
@@ -5457,9 +5284,16 @@ static int ApplyTemplates (
 )
 {
     domNode  * savedLastNode;
-    int        i, rc, needNewVarFrame = 1;
+    int        rc, needNewVarFrame = 1;
+    domLength  i;
 
     if (nodeList->type == xNodeSetResult) {
+        if (xs->nestedApplyTemplates > xs->maxNestedApplyTemplates) {
+            *errMsg = tdomstrdup("Maximum nested apply templates reached "
+                                 "(potential infinite template recursion?).");
+            return -1;
+        }
+        xs->nestedApplyTemplates++;
         savedLastNode = xs->lastNode;
         for (i=0; i < nodeList->nr_nodes; i++) {
             if (needNewVarFrame) {
@@ -5491,6 +5325,7 @@ static int ApplyTemplates (
             xsltPopVarFrame (xs);
         }
         xs->lastNode = savedLastNode;
+        xs->nestedApplyTemplates--;
     } else {
         TRACE("ApplyTemplates: nodeList not a NodeSetResult !!!\n");
         DBG(rsPrint(nodeList);)
@@ -5613,7 +5448,6 @@ getCdataSectionElements (
     char *pc, *start, save, prefix[MAX_PREFIX_LEN];
     const char *localName;
     int hnew;
-    Tcl_HashEntry *h;
 
     Tcl_DString dStr;
     domNS  *ns;
@@ -5662,7 +5496,7 @@ getCdataSectionElements (
             return 0;
         }
         Tcl_DStringAppend (&dStr, localName, -1);
-        h = Tcl_CreateHashEntry (HashTable, Tcl_DStringValue (&dStr), &hnew);
+        Tcl_CreateHashEntry (HashTable, Tcl_DStringValue (&dStr), &hnew);
         Tcl_DStringSetLength (&dStr, 0);
         *pc = save;
     }
@@ -5678,7 +5512,8 @@ static void StripXSLTSpace (
 )
 {
     domNode *child, *newChild, *parent;
-    int     i, len, onlySpace;
+    domLength i, len;
+    int onlySpace;
     char   *p;
 
     if (node->nodeType == TEXT_NODE) {
@@ -5820,7 +5655,6 @@ addExclExtNS (
         if (d != 1.0) {
             reportError (xsltRoot, "Strange \"version\" value.", errMsg);
             return -1;
-            docData->fwCmpProcessing = 0;
         }
     }
 
@@ -5854,42 +5688,47 @@ getExternalDocument (
 {
     Tcl_Obj      *cmdPtr, *resultObj, *extbaseObj, *xmlstringObj;
     Tcl_Obj      *channelIdObj, *resultTypeObj;
-    int           len, mode, result, storeLineColumn;
+    int           mode, result, storeLineColumn;
+    domLength     len;
+    int           resultcode = 0;
     char         *resultType, *extbase, *xmlstring, *channelId, s[20];
-    char         *extResolver = NULL;
-    CONST84 char *str;
+    Tcl_Obj      *extResolver = NULL;
+    const char   *str;
     domDocument  *doc;
     xsltSubDoc   *sdoc;
     XML_Parser    parser;
     Tcl_Channel   chan;
     Tcl_DString   dStr;
+    domParseForestErrorData forestError;
+    
     
     if (isStylesheet && (href[0] == '\0')) {
         *errMsg = tdomstrdup("Recursive import/include: stylesheet tries "
                              "to access itself.");
         return NULL;
     }
+    DBG(
+        fprintf (stderr, "getExternalDocument: baseURI '%s'\n", baseURI);
+        fprintf (stderr, "getExternalDocument: systemID '%s'\n", href);
+    )
+    
     cmdPtr = Tcl_NewStringObj (xsltDoc->extResolver, -1);
     Tcl_IncrRefCount (cmdPtr);
     if (baseURI) {
         Tcl_ListObjAppendElement(interp, cmdPtr,
                                  Tcl_NewStringObj (baseURI,
-                                                   strlen(baseURI)));
+                                                   (domLength)strlen(baseURI)));
     } else {
         Tcl_ListObjAppendElement(interp, cmdPtr,
                                  Tcl_NewStringObj ("", 0));
     }
     Tcl_ListObjAppendElement (interp, cmdPtr, (href ?
-                              Tcl_NewStringObj (href, strlen (href))
+                              Tcl_NewStringObj (href, (domLength)strlen (href))
                               : Tcl_NewStringObj ("", 0)));
     Tcl_ListObjAppendElement (interp, cmdPtr,
                               Tcl_NewStringObj ("", 0));
 
-#if TclOnly8Bits
-    result = Tcl_GlobalEvalObj(interp, cmdPtr);
-#else 
     result = Tcl_EvalObjEx (interp, cmdPtr, TCL_EVAL_DIRECT | TCL_EVAL_GLOBAL);
-#endif    
 
     Tcl_DecrRefCount (cmdPtr);
     resultObj = Tcl_GetObjResult (interp);
@@ -5909,13 +5748,13 @@ getExternalDocument (
     }
     resultType = Tcl_GetString(resultTypeObj);
     if (strcmp (resultType, "string") == 0) {
-        result = Tcl_ListObjIndex (interp, resultObj, 2, &xmlstringObj);
+        Tcl_ListObjIndex (interp, resultObj, 2, &xmlstringObj);
         xmlstring = Tcl_GetStringFromObj (xmlstringObj, &len);
         chan = NULL;
     } else if (strcmp (resultType, "channel") == 0) {
         xmlstring = NULL;
         len = 0;
-        result = Tcl_ListObjIndex (interp, resultObj, 2, &channelIdObj);
+        Tcl_ListObjIndex (interp, resultObj, 2, &channelIdObj);
         channelId = Tcl_GetString(channelIdObj);
         chan = Tcl_GetChannel (interp, channelId, &mode);
         if (chan == (Tcl_Channel) NULL) {
@@ -5931,7 +5770,7 @@ getExternalDocument (
     } else {
         goto wrongScriptResult;
     }
-    result = Tcl_ListObjIndex (interp, resultObj, 1, &extbaseObj);
+    Tcl_ListObjIndex (interp, resultObj, 1, &extbaseObj);
     extbase = Tcl_GetString(extbaseObj);
 
     /* Since stylesheets and source docouments have different white space
@@ -5959,14 +5798,21 @@ getExternalDocument (
 
     Tcl_ResetResult (interp);
     if (xsltDoc->extResolver) {
-        extResolver = tdomstrdup (xsltDoc->extResolver);
+        extResolver = Tcl_NewStringObj(xsltDoc->extResolver, -1);
+        Tcl_IncrRefCount (extResolver);
     }
     /* keep white space, no fiddling with the encoding (is this
        a good idea?) */
-    doc = domReadDocument (parser, xmlstring, len, 0, 0, storeLineColumn, 0,
-                           chan, extbase, extResolver, 0, 
-                           (int) XML_PARAM_ENTITY_PARSING_ALWAYS, interp);
-
+    doc = domReadDocument (parser, xmlstring, len, 0, 0, storeLineColumn,
+                           0, 0, NULL, chan, extbase, extResolver, 0, 0,
+                           (int) XML_PARAM_ENTITY_PARSING_ALWAYS,
+#ifndef TDOM_NO_SCHEMA
+                           NULL,
+#endif
+                           interp, &forestError, &resultcode);
+    if (xsltDoc->extResolver) {
+        Tcl_DecrRefCount (extResolver);
+    }
     if (doc == NULL) {
         DBG(fprintf (stderr, "parse error, str len %d, xmlstring: -->%s<--\n",
                      strlen (xmlstring), xmlstring);)
@@ -5978,10 +5824,12 @@ getExternalDocument (
         str = Tcl_GetStringResult (interp);
         if (str[0] == '\0') {
             Tcl_DStringAppend (&dStr, "At line ", -1);
-            sprintf (s, "%ld", XML_GetCurrentLineNumber (parser));
+            sprintf (s, "%" TDOM_LS_MODIFIER "d",
+                     XML_GetCurrentLineNumber (parser));
             Tcl_DStringAppend (&dStr, s, -1);
             Tcl_DStringAppend (&dStr, " character ", -1);
-            sprintf (s, "%ld", XML_GetCurrentColumnNumber (parser));
+            sprintf (s, "%" TDOM_LS_MODIFIER "d",
+                     XML_GetCurrentColumnNumber (parser));
             Tcl_DStringAppend (&dStr, s, -1);
             Tcl_DStringAppend (&dStr, ": ", 2);
             Tcl_DStringAppend (&dStr, 
@@ -6242,6 +6090,7 @@ static int processTopLevel (
                     attrSet->next    = NULL;
                     attrSet->content = node;
                     attrSet->name    = localName;
+                    attrSet->inUse   = 0;
                     if (ns) {
                         attrSet->uri = ns->uri;
                     } else {
@@ -6290,17 +6139,6 @@ static int processTopLevel (
                         memset (df, 0, sizeof (xsltDecimalFormat));
                         newdf = 1;
                         /* initialize to defaults */
-#if TclOnly8Bits
-                        df->decimalSeparator  = '.';
-                        df->groupingSeparator = ',';
-                        df->infinity          = "Infinity";
-                        df->minusSign         = '-';
-                        df->NaN               = "NaN";
-                        df->percent           = '%';
-                        df->zeroDigit         = '0';
-                        df->digit             = '#';
-                        df->patternSeparator  = ';';
-#else 
                         df->decimalSeparator  = 46;          
                         df->groupingSeparator = 44;          
                         df->infinity          = "Infinity";  
@@ -6311,7 +6149,6 @@ static int processTopLevel (
                         df->zeroDigit         = 48;          
                         df->digit             = 35;          
                         df->patternSeparator  = 59;
-#endif /* TclOnly8Bits */
                         df->name = tdomstrdup(str);
                         if (ns) df->uri = tdomstrdup(ns->uri);
                         else df->uri = NULL;
@@ -6326,165 +6163,100 @@ static int processTopLevel (
                 }
                 str = getAttr(node, "decimal-separator",  a_decimalSeparator);
                 if (str) {
-#if TclOnly8Bits
-                    if (str[1] != '\0') {
-                        reportError (node, "decimal-separator has to be a"
-                                     " single char", errMsg);
-                        if (newdf) FREE((char*)df);
-                        return -1;
-                    }
-                    df->decimalSeparator = str[0];
-#else
                     clen = UTF8_CHAR_LEN (str[0]);
-                    if (str[clen] != '\0') {
+                    if (!clen || str[clen] != '\0') {
                         reportError (node, "decimal-separator has to be a"
                                      " single char", errMsg);
                         if (newdf) FREE((char*)df);
                         return -1;
                     }
                     Tcl_UtfToUniChar (str, &df->decimalSeparator);
-#endif /* TclOnly8Bits */
                 }
                 str = getAttr(node, "grouping-separator", a_groupingSeparator);
                 if (str) {
-#if TclOnly8Bits
-                    if (str[1] != '\0') {
-                        reportError (node, "grouping-separator has to be a"
-                                     " single char", errMsg);
-                        if (newdf) FREE((char*)df);
-                        return -1;
-                    }
-                    df->groupingSeparator = str[0];
-#else 
                     clen = UTF8_CHAR_LEN (str[0]);
-                    if (str[clen] != '\0') {
+                    if (!clen || str[clen] != '\0') {
                         reportError (node, "groupingSeparator has to be a"
                                      " single char", errMsg);
                         if (newdf) FREE((char*)df);
                         return -1;
                     }
                     Tcl_UtfToUniChar (str, &df->groupingSeparator);
-#endif /* TclOnly8Bits */                    
                 }
                 str = getAttr(node, "infinity",           a_infinity);
                 if (str) df->infinity = str;
                 str = getAttr(node, "minus-sign",         a_minusSign);
                 if (str) {
-#if TclOnly8Bits
-                    if (str[1] != '\0') {
-                        reportError (node, "minus-sign has to be a single"
-                                     " char", errMsg);
-                        return -1;
-                    }
-                    df->minusSign = str[0];
-#else                     
                     clen = UTF8_CHAR_LEN (str[0]);
-                    if (str[clen] != '\0') {
+                    if (!clen || str[clen] != '\0') {
                         reportError (node, "minus-sign has to be a single"
                                      " char", errMsg);
                         if (newdf) FREE((char*)df);
                         return -1;
                     }
                     Tcl_UtfToUniChar (str, &df->minusSign);
-#endif /* TclOnly8Bits */         
                 }
                 str = getAttr(node, "NaN",                a_nan);
                 if (str) df->NaN = str;
                 str = getAttr(node, "percent",            a_percent);
                 if (str) {
-#if TclOnly8Bits
                     if (str[1] != '\0') {
                         reportError (node, "percent has to be a single"
                                      " char", errMsg);
                         return -1;
                     }
                     df->percent = str[0];
-#else
                     clen = UTF8_CHAR_LEN (str[0]);
-                    if (str[clen] != '\0') {
+                    if (!clen || str[clen] != '\0') {
                         reportError (node, "percent has to be a single"
                                      " char", errMsg);
                         if (newdf) FREE((char*)df);
                         return -1;
                     }
                     Tcl_UtfToUniChar (str, &df->percent);                    
-#endif /* TclOnly8Bits */
                 }
                 str = getAttr(node, "per-mille",          a_perMille);
                 if (str) {
-#if TclOnly8Bits
-                    reportError (node, "User defined per-mille sign not"
-                                 " supported, sorry.", errMsg);
-                    return -1;
-#else
                     clen = UTF8_CHAR_LEN (str[0]);
-                    if (str[clen] != '\0') {
+                    if (!clen || str[clen] != '\0') {
                         reportError (node, "per-mille has to be a single"
                                      " char", errMsg);
                         if (newdf) FREE((char*)df);
                         return -1;
                     }
                     Tcl_UtfToUniChar (str, &df->perMille);                    
-#endif /* TclOnly8Bits */
                 }
                 str = getAttr(node, "zero-digit",         a_zeroDigit);
                 if (str) {
-#if TclOnly8Bits                    
-                    if (str[1] != '\0') {
-                        reportError (node, "zero-digit has to be a single"
-                                     " char", errMsg);
-                        return -1;
-                    }
-                    df->zeroDigit = str[0];
-#else
                     clen = UTF8_CHAR_LEN (str[0]);
-                    if (str[clen] != '\0') {
+                    if (!clen || str[clen] != '\0') {
                         reportError (node, "zero-digit has to be a single"
                                      " char", errMsg);
                         if (newdf) FREE((char*)df);
                         return -1;
                     }
                     Tcl_UtfToUniChar (str, &df->zeroDigit);                    
-#endif /* TclOnly8Bits */
                 }
                 str = getAttr(node, "digit",              a_digit);
                 if (str) {
-#if TclOnly8Bits
-                    if (str[1] != '\0') {
-                        reportError (node, "digit has to be a single char",
-                                     errMsg);
-                        return -1;
-                    }
-                    df->digit = str[0];
-#else 
                     clen = UTF8_CHAR_LEN (str[0]);
-                    if (str[clen] != '\0') {
+                    if (!clen || str[clen] != '\0') {
                         reportError (node, "digit has to be a single char",
                                      errMsg);
                         if (newdf) FREE((char*)df);
                         return -1;
                     }
                     Tcl_UtfToUniChar (str, &df->digit);
-#endif /* TclOnly8Bits */
                 }
                 str = getAttr(node, "pattern-separator",  a_patternSeparator);
                 if (str) {
-#if TclOnly8Bits
-                    if (str[1] != '\0') {
-                        reportError (node, "pattern-separator has to be a"
-                                     " single char", errMsg);
-                        return -1;
-                    }
-                    df->patternSeparator = str[0];
-#else
                     clen = UTF8_CHAR_LEN (str[0]);
-                    if (str[clen] != '\0') {
+                    if (!clen || str[clen] != '\0') {
                         reportError (node, "pattern-separator has to be a"
                                      " single char", errMsg);
                         return -1;
                     }
                     Tcl_UtfToUniChar (str, &df->patternSeparator);
-#endif /* TclOnly8Bits */
                 }
                 break;
 
@@ -6593,7 +6365,7 @@ static int processTopLevel (
                                  NULL, &(keyInfo->matchAst), errMsg);
                 if (rc < 0) {
                     reportError (node, *errMsg, errMsg);
-                    free ((char*)keyInfo);
+                    FREE ((char*)keyInfo);
                     return rc;
                 }
                 keyInfo->use       = use;
@@ -6602,7 +6374,7 @@ static int processTopLevel (
                 if (rc < 0) {
                     reportError (node, *errMsg, errMsg);
                     xpathFreeAst (keyInfo->matchAst);
-                    free ((char*)keyInfo);
+                    FREE ((char*)keyInfo);
                     return rc;
                 }
                 domSplitQName (name, prefix, &localName);
@@ -6859,7 +6631,7 @@ static int processTopLevel (
                     /* Since imported stylesheets are processed at the
                        point at which they encounters the definitions are
                        already in increasing order of import precedence.
-                       Therefor we have only to check, if there is a
+                       Therefore, we have only to check, if there is a
                        top level var or parm with the same precedence */
                     if (topLevelVar->precedence == precedence) {
                         reportError (node, "There is already a variable"
@@ -7007,15 +6779,13 @@ xsltFreeState (
     }
     Tcl_DeleteHashTable(&xs->formats);
 
-    if (&xs->topLevelVars) {
-        for (entryPtr = Tcl_FirstHashEntry(&xs->topLevelVars, &search);
-             entryPtr != (Tcl_HashEntry*) NULL;
-             entryPtr = Tcl_NextHashEntry(&search)) {
-            tlv = (xsltTopLevelVar *) Tcl_GetHashValue (entryPtr);
-            FREE(tlv);
-        }
-        Tcl_DeleteHashTable (&xs->topLevelVars);
+    for (entryPtr = Tcl_FirstHashEntry(&xs->topLevelVars, &search);
+         entryPtr != (Tcl_HashEntry*) NULL;
+         entryPtr = Tcl_NextHashEntry(&search)) {
+        tlv = (xsltTopLevelVar *) Tcl_GetHashValue (entryPtr);
+        FREE(tlv);
     }
+    Tcl_DeleteHashTable (&xs->topLevelVars);
 
     /*--- free key definition information ---*/
     for (entryPtr = Tcl_FirstHashEntry (&xs->keyInfos, &search);
@@ -7163,10 +6933,10 @@ xsltResetState (
      * the xml source. */
     /* XML documents don't have excludeNS and extensionNS information
        and the already parsed XSLT documents information is
-       preserved, therefor we don't touch excludeNS and extensionNS
+       preserved, therefore, we don't touch excludeNS and extensionNS
        information */
     /* This loop works only as coded, because, the first subdoc will
-     * always be the primary xslt doc, so xs->subDocs will not
+     * always be the primary XSLT doc, so xs->subDocs will not
      * change. Crusty stuff, this code. */
     sd = xs->subDocs;
     while (sd)  {
@@ -7207,7 +6977,7 @@ xsltResetState (
     }
     xs->nsUniqeNr = 0;
     /* In theory, the varFramesStack and varStack pointers should
-       be always back to there inital state. But to be sure, we
+       be always back to there initial state. But to be sure, we
        re-initialize, just in case of a bizarre error or something. */
     xs->varFramesStackPtr = -1;
     xs->varStackPtr       = -1;
@@ -7236,6 +7006,12 @@ xsltCompileStylesheet (
     domAttrNode    *attr;
     xsltTemplate   *tpl;
 
+    if (!xsltDoc->documentElement) {
+        *errMsg = tdomstrdup ("Document has no element node - can't be a valid "
+                              "XSLT 1.0 stylesheet.");
+        return NULL;
+    }
+            
     *errMsg = NULL;
     xs = (xsltState *) MALLOC (sizeof (xsltState));
     
@@ -7278,15 +7054,6 @@ xsltCompileStylesheet (
     Tcl_InitHashTable ( &(xs->keyInfos), TCL_STRING_KEYS);
     xs->decimalFormats->name              = NULL;
     xs->decimalFormats->uri               = NULL;
-#if TclOnly8Bits
-    xs->decimalFormats->decimalSeparator  = '.';
-    xs->decimalFormats->groupingSeparator = ',';
-    xs->decimalFormats->minusSign         = '-';
-    xs->decimalFormats->percent           = '%';
-    xs->decimalFormats->zeroDigit         = '0';
-    xs->decimalFormats->digit             = '#';
-    xs->decimalFormats->patternSeparator  = ';';
-#else 
     xs->decimalFormats->decimalSeparator  = 46;          
     xs->decimalFormats->groupingSeparator = 44;          
     xs->decimalFormats->minusSign         = 45;          
@@ -7295,7 +7062,6 @@ xsltCompileStylesheet (
     xs->decimalFormats->zeroDigit         = 48;          
     xs->decimalFormats->digit             = 35;          
     xs->decimalFormats->patternSeparator  = 59;          
-#endif /* TclOnly8Bits */
     xs->decimalFormats->infinity          = "Infinity";
     xs->decimalFormats->NaN               = "NaN";
     xs->decimalFormats->next              = NULL;
@@ -7304,7 +7070,7 @@ xsltCompileStylesheet (
     
     node = xsltDoc->documentElement;
 
-    /* add the xslt doc to the doc list */
+    /* add the XSLT doc to the doc list */
     sdoc = (xsltSubDoc*)MALLOC(sizeof (xsltSubDoc));
     sdoc->doc = xsltDoc;
     baseURI = findBaseURI (xsltDoc->documentElement);
@@ -7372,7 +7138,6 @@ xsltCompileStylesheet (
         StripXSLTSpace (xsltDoc->rootNode);
         precedence = 1.0;
         precedenceLowBound = 0.0;
-        rc = 0;
         rc = processTopLevel (xpathFuncClientData, node, xs, precedence, 
                               &precedenceLowBound, errMsg);
         if (rc != 0) goto error;
@@ -7395,6 +7160,7 @@ int xsltProcess (
     void              * xsltCmdData,
     char             ** parameters,
     int                 ignoreUndeclaredParameters,
+    int                 maxApplyDepth,
     xpathFuncCallback   funcCB,
     void              * xpathFuncClientData,
     xsltMsgCB           xsltMsgCB,
@@ -7421,7 +7187,9 @@ int xsltProcess (
                                                   1, errMsg);
         if (!xs) return -1;
     }
-
+    xs->maxNestedApplyTemplates = maxApplyDepth;
+    xs->nestedApplyTemplates = 0;
+    
     if (xmlNode->nodeType == DOCUMENT_NODE) {
         xmlNode = ((domDocument *)xmlNode)->rootNode;
     } else {
@@ -7506,7 +7274,7 @@ int xsltProcess (
         StripXMLSpace (xs, xmlNode);
     }
 
-    /* add the xml doc to the doc list */
+    /* add the XML doc to the doc list */
     sdoc = (xsltSubDoc*)MALLOC(sizeof (xsltSubDoc));
     sdoc->doc = xmlNode->ownerDocument;
     baseURI = findBaseURI (xmlNode);
@@ -7579,7 +7347,7 @@ int xsltProcess (
     }
     /* Make the first ELEMENT_NODE the documentElement. There could
        be text, comment or PI nodes before the first element node.
-       If the root node doesn't have an element node under it's childs,
+       If the root node doesn't have an element node under it's children,
        fall back to the firstChild as documentElement. */
     domSetDocumentElement (xs->resultDoc);
 
@@ -7598,6 +7366,7 @@ int xsltProcess (
     xsltPopVarFrame (xs);
     xpathRSFree( &nodeList );
     domFreeDocument (xs->resultDoc, NULL, NULL);
+    xs->resultDoc = NULL;
     if (xsltCmdData) {
         xsltResetState (xs);
     } else {

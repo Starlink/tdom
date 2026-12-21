@@ -2,15 +2,12 @@
 |   Copyright (C) 1999  Jochen C. Loewer (loewerj@hotmail.com)
 +----------------------------------------------------------------------------
 |
-|   $Id: dom.c,v 1.107 2007/12/25 23:18:41 rolf Exp $
-|
-|
 |   A DOM interface upon the expat XML parser for the C language
 |   according to the W3C recommendation REC-DOM-Level-1-19981001
 |
 |
 |   The contents of this file are subject to the Mozilla Public License
-|   Version 1.1 (the "License"); you may not use this file except in
+|   Version 2.0 (the "License"); you may not use this file except in
 |   compliance with the License. You may obtain a copy of the License at
 |   http://www.mozilla.org/MPL/
 |
@@ -40,29 +37,27 @@
 |
 \--------------------------------------------------------------------------*/
 
-
-
 /*---------------------------------------------------------------------------
 |   Includes
 |
 \--------------------------------------------------------------------------*/
 #include <tcl.h>
-#include <stdlib.h>
-#include <string.h>
 #include <dom.h>
 #include <domxpath.h>
-#include <utf8conv.h>
+#include <schema.h>
 #include <tclexpat.h>
 
 
-
-/*---------------------------------------------------------------------------
-|   Defines
+/* #define DEBUG */
+/*----------------------------------------------------------------------------
+|   Debug Macros
 |
-\--------------------------------------------------------------------------*/
-#define DBG(x)
-#define TDOM_NS
-#define XSLT_NAMESPACE  "http://www.w3.org/1999/XSL/Transform"
+\---------------------------------------------------------------------------*/
+#ifdef DEBUG
+# define DBG(x) x
+#else
+# define DBG(x) 
+#endif
 
 #define MutationEvent()
 #define MutationEvent2(type,node)
@@ -93,9 +88,9 @@
 static int domModuleIsInitialized = 0;
 TDomThreaded(static Tcl_Mutex initMutex;)
 
-static char *domException2StringTable [] = {
+static const char *domException2StringTable [] = {
 
-    "OK - no expection",
+    "OK - no exception",
     "INDEX_SIZE_ERR",
     "DOMSTRING_SIZE_ERR",
     "HIERARCHY_REQUEST_ERR",
@@ -112,21 +107,8 @@ static char tdom_usage[] =
                 "Usage tdom <expat parser obj> <subCommand>, where subCommand can be:\n"
                 "           enable             \n"
                 "           getdoc             \n"
-                "           setResultEncoding  \n"
                 "           setStoreLineColumn \n"
                 ;
-
-
-/*---------------------------------------------------------------------------
-|   type domActiveNS
-|
-\--------------------------------------------------------------------------*/
-typedef struct _domActiveNS {
-
-    int    depth;
-    domNS *namespace;
-
-} domActiveNS;
 
 /*---------------------------------------------------------------------------
 |   type domBaseURIstackElem
@@ -143,6 +125,8 @@ typedef struct _domActiveBaseURI {
 |   type domReadInfo
 |
 \--------------------------------------------------------------------------*/
+
+/* Keep in sync with tdomCmdReadInfo below */
 typedef struct _domReadInfo {
 
     XML_Parser        parser;
@@ -150,11 +134,16 @@ typedef struct _domReadInfo {
     domNode          *currentNode;
     int               depth;
     int               ignoreWhiteSpaces;
+    int               cdataSection;
     Tcl_DString      *cdata;
-    TEncoding        *encoding_8bit;
     int               storeLineColumn;
+    domLength         textStartLine;
+    domLength         textStartColumn;
+    domLength         textStartByteIndex;
+    int               ignorexmlns;
     int               feedbackAfter;
-    int               lastFeedbackPosition;
+    Tcl_Obj          *feedbackCmd;
+    XML_Index         nextFeedbackPosition;
     Tcl_Interp       *interp;
     int               activeNSsize;
     int               activeNSpos;
@@ -163,8 +152,13 @@ typedef struct _domReadInfo {
     int               baseURIstackPos;
     domActiveBaseURI *baseURIstack;
     int               insideDTD;
+#ifndef TDOM_NO_SCHEMA
+    SchemaData       *sdata;
+#endif
+    int               status;
 
 } domReadInfo;
+
 
 /*----------------------------------------------------------------------------
 |   Prototypes
@@ -357,9 +351,167 @@ domIsChar (
     p = str;
     while (*p) {
         clen = UTF8_CHAR_LEN(*p);
+        if (!clen) return 0;
         if (UTF8_XMLCHAR((unsigned const char *)p,clen))
             p += clen;
         else return 0;
+    }
+    return 1;
+}
+
+/*---------------------------------------------------------------------------
+|   domIsHTML5CustomName 
+|
+\--------------------------------------------------------------------------*/
+int
+domIsHTML5CustomName (
+    const char *str
+    )
+{
+    const char *p;
+    domLength clen;
+    int dashseen = 0;
+    Tcl_UniChar uniChar;
+
+    p = str;
+    if (*p < 'a' || *p > 'z') {
+        return 0;
+    }
+    p++;
+    while (*p) {
+        clen = UTF8_CHAR_LEN(*p);
+        if (clen == 0) return 0;
+        if (clen == 1) {
+            if (*p == '-') {
+                dashseen = 1;
+                p++;
+            } else {
+                if (*p == '.'
+                    || (*p >= '0' && *p <= '9')
+                    || *p == '_'
+                    || (*p >= 'a' && *p <= 'z')) {
+                    p++;
+                } else {
+                    return 0;
+                }
+            }
+            continue;
+        } 
+        if (clen == 4) {
+            p += clen;
+            continue;
+        }
+        clen = Tcl_UtfToUniChar (p, &uniChar);
+        if (uniChar == 0xB7
+            || (uniChar >= 0xC0 && uniChar <= 0xD6)
+            || (uniChar >= 0xD8 && uniChar <= 0xF6) 
+            || (uniChar >= 0xF8 && uniChar <= 0x37D) 
+            || (uniChar >= 0x37F && uniChar <= 0x1FFF) 
+            || (uniChar >= 0x200C && uniChar <= 0x200D) 
+            || (uniChar >= 0x203F && uniChar <= 0x2040)
+            || (uniChar >= 0x2070 && uniChar <= 0x218F)
+            || (uniChar >= 0x2C00 && uniChar <= 0x2FEF)
+            || (uniChar >= 0x3001 && uniChar <= 0xD7FF)
+            || (uniChar >= 0xF900 && uniChar <= 0xFDCF)
+            || (uniChar >= 0xFDF0 && uniChar <= 0xFFFD)) {
+            p += clen;
+        } else {
+            return 0;
+        }
+    }
+    if (!dashseen) return 0;
+    switch (str[0]) {
+    case 'a': if (!strcmp(str,"annotation-xml")) {return 0;} break;
+    case 'c': if (!strcmp(str,"color-profile")) {return 0;} break;
+    case 'f': if (!strcmp(str,"font-face")        ||
+                  !strcmp(str,"font-face-src")    ||
+                  !strcmp(str,"font-face-uri")    ||
+                  !strcmp(str,"font-face-format") ||
+                  !strcmp(str,"font-face-name")) {return 0;} break;
+    case 'm': if (!strcmp(str,"missing-glyph")) {return 0;} break;
+    }
+    return 1;
+}
+
+/*---------------------------------------------------------------------------
+|   domClearString
+|
+\--------------------------------------------------------------------------*/
+void 
+domClearString (
+    char *str,
+    char *replacement,
+    domLength repllen,
+    Tcl_DString *clearedstr,
+    int *changed
+    )
+{
+    char *p, *s;
+    int   clen;
+    
+    *changed = 0;
+    p = str;
+    while (*p) {
+        clen = UTF8_CHAR_LEN(*p);
+        if (!clen || !UTF8_XMLCHAR((unsigned const char*)p,clen)) {
+            *changed = 1;
+            Tcl_DStringInit (clearedstr);
+            break;
+        }
+        p += clen;
+    }
+    if (!*changed) {
+        return;
+    }
+    Tcl_DStringAppend (clearedstr, str, (domLength)(p-str));
+    if (repllen) {
+        Tcl_DStringAppend (clearedstr, replacement, repllen);
+    }
+    if (clen) {
+        p += clen;
+    } else {
+        /* If it isn't a UTF-8 encoded character what is it? And how
+         * many of whatever it is? */
+        p++;
+    }
+    s = p;
+    while (*p) {
+        clen = UTF8_CHAR_LEN(*p);
+        if (!clen || !UTF8_XMLCHAR((unsigned const char*)p,clen)) {
+            Tcl_DStringAppend (clearedstr, s, (domLength)(p-s));
+            if (repllen) {
+                Tcl_DStringAppend (clearedstr, replacement, repllen);
+            }
+            if (clen) {
+                p += clen;
+            } else {
+                p++;
+            }
+            s = p;
+        } else {
+            p += clen;
+        }
+    }
+    Tcl_DStringAppend (clearedstr, s, (domLength)(p-s));
+}
+
+/*---------------------------------------------------------------------------
+|   domIsBMPChar 
+|
+\--------------------------------------------------------------------------*/
+int
+domIsBMPChar (
+    const char *str
+    )
+{
+    const char *p;
+    int   clen;
+    
+    p = str;
+    while (*p) {
+        clen = UTF8_CHAR_LEN(*p);
+        if (clen > 3 || clen == 0) return 0;
+        p += clen;
     }
     return 1;
 }
@@ -374,10 +526,10 @@ domIsComment (
     )
 {
     const char *p;
-    int   len, i = 0;
+    domLength len, i = 0;
     
     p = str;
-    len = strlen (str);
+    len = (domLength)strlen (str);
     while (i < len) {
         if (*p == '-') {
             if (i == len - 1) return 0;
@@ -399,10 +551,10 @@ domIsCDATA (
     )
 {
     const char *p;
-    int   len, i = 0;
+    domLength len, i = 0;
 
     p = str;
-    len = strlen (str);
+    len = (domLength)strlen (str);
     while (i < len - 2) {
         if (  *p == ']'
             && p[1] == ']'
@@ -422,10 +574,10 @@ domIsPIValue (
     )
 {
     const char *p;
-    int   len, i = 0;
+    domLength len, i = 0;
 
     p = str;
-    len = strlen (str);
+    len = (domLength)strlen (str);
     while (i < len - 1) {
         if (*p == '?' && p[1] == '>') return 0;
         p++; i++;
@@ -486,7 +638,7 @@ domPrecedes (
     domNode *other
     )
 {
-    domNode *nodeAncestor, *otherAncestor, *otherToplevel;
+    domNode *nodeAncestor, *otherAncestor;
     domAttrNode *attrN, *attrO;
     
     if (node == other) {
@@ -544,6 +696,11 @@ domPrecedes (
     }
     return (node->nodeNumber < other->nodeNumber);
 # else 
+    if (node->ownerDocument->nodeFlags & NEEDS_RENUMBERING
+        && node->ownerDocument->refCount <= 1) {
+        domRenumberTree (node->ownerDocument->rootNode);
+        node->ownerDocument->nodeFlags &= ~NEEDS_RENUMBERING;
+    }
     if (!(node->ownerDocument->nodeFlags & NEEDS_RENUMBERING)) {
         return (node->nodeNumber < other->nodeNumber);
     }
@@ -556,7 +713,6 @@ domPrecedes (
             return 1;
         }
     }
-    otherToplevel = otherAncestor;
     
     nodeAncestor = node;
     while (nodeAncestor->parentNode) {
@@ -692,7 +848,7 @@ domLookupPrefix (
 |   domIsNamespaceInScope
 |
 \--------------------------------------------------------------------------*/
-static int
+int
 domIsNamespaceInScope (
     domActiveNS *NSstack,
     int          NSstackPos,
@@ -774,7 +930,7 @@ domLookupURI (
 domNS *
 domGetNamespaceByIndex (
     domDocument *doc,
-    int          nsIndex
+    unsigned int nsIndex
 )
 {
     if (!nsIndex) return NULL;
@@ -799,10 +955,12 @@ domNS* domNewNamespace (
     ns = domLookupNamespace (doc, prefix, namespaceURI);
     if (ns != NULL) return ns;
     doc->nsptr++;
+#ifdef TDOM_LESS_NS
     if (doc->nsptr > 254) {
         DBG(fprintf (stderr, "maximum number of namespaces exceeded!!!\n");)
         domPanic("domNewNamespace: maximum number of namespaces exceeded!");
     }
+#endif
     if (doc->nsptr >= doc->nslen) {
         doc->namespaces = (domNS**) REALLOC ((char*) doc->namespaces,
                                              sizeof (domNS*) * 2 * doc->nslen);
@@ -875,13 +1033,14 @@ domNamespaceURI (
     domAttrNode *attr;
     domNS       *ns;
 
-    if (!node->namespace) return NULL;
     if (node->nodeType == ATTRIBUTE_NODE) {
         attr = (domAttrNode*)node;
+        if (!attr->namespace) return NULL;
         if (attr->nodeFlags & IS_NS_NODE) return NULL;
         ns = attr->parentNode->ownerDocument->namespaces[attr->namespace-1];
     } else
     if (node->nodeType == ELEMENT_NODE) {
+        if (!node->namespace) return NULL;
         ns = node->ownerDocument->namespaces[node->namespace-1];
     } else {
         return NULL;
@@ -902,12 +1061,13 @@ domNamespacePrefix (
     domAttrNode *attr;
     domNS *ns;
 
-    if (!node->namespace) return NULL;
     if (node->nodeType == ATTRIBUTE_NODE) {
         attr = (domAttrNode*)node;
+        if (!attr->namespace) return NULL;
         ns = attr->parentNode->ownerDocument->namespaces[attr->namespace-1];
     } else
     if (node->nodeType == ELEMENT_NODE) {
+        if (!node->namespace) return NULL;
         ns = node->ownerDocument->namespaces[node->namespace-1];
     } else {
         return NULL;
@@ -1005,7 +1165,7 @@ domGetAttributeNodeNS (
  *      attributes. Since the domAttrNode struct doesn't has an
  *      element for the previous attribute, we need a function for the
  *      relatively rare cases, the 'previous attribute' is
- *      needed. Remeber, that the XML rec say, that there is no
+ *      needed. Remember, that the XML rec say, that there is no
  *      specific order of the attributes of a node.
  *
  * Results: 
@@ -1064,7 +1224,8 @@ startElement(
     domAttrNode   *attrnode, *lastAttr;
     const char   **atPtr, **idAttPtr;
     Tcl_HashEntry *h;
-    int            hnew, len, pos, idatt, newNS;
+    size_t         len;
+    int            hnew, pos, idatt, newNS, result;
     const char    *xmlns, *localname;
     char           tagPrefix[MAX_PREFIX_LEN];
     char           prefix[MAX_PREFIX_LEN];
@@ -1073,20 +1234,25 @@ startElement(
 
     if (info->feedbackAfter) {
 
-        if (info->lastFeedbackPosition
-             < XML_GetCurrentByteIndex (info->parser)
+        if (info->nextFeedbackPosition
+             <= XML_GetCurrentByteIndex (info->parser)
         ) {
-            sprintf(feedbackCmd, "%s", "::dom::domParseFeedback");
-            if (Tcl_Eval(info->interp, feedbackCmd) != TCL_OK) {
-                DBG(fprintf(stderr, "%s\n", 
-                            Tcl_GetStringResult (info->interp));)
-                /* FIXME: We simply ignore script errors in the
-                   feedbackCmd, for now. One fine day, expat may provide
-                   a way to cancel an already started parse run from
-                   inside a handler. Then we should revisit this. */
-                /* exit(1) */    
+            if (info->feedbackCmd) {
+                result = Tcl_GlobalEvalObj(info->interp, info->feedbackCmd);
+            } else {
+                sprintf(feedbackCmd, "%s", "::dom::domParseFeedback");
+                result = Tcl_Eval(info->interp, feedbackCmd);
             }
-            info->lastFeedbackPosition += info->feedbackAfter;
+            if (result != TCL_OK) {
+                DBG(fprintf(stderr, "%s\n", 
+                            Tcl_GetStringResult (info->interp)););
+                info->status = result;
+                XML_StopParser(info->parser, 1);
+                return;
+            }
+            info->nextFeedbackPosition = 
+                XML_GetCurrentByteIndex (info->parser) + info->feedbackAfter;
+            Tcl_ResetResult (info->interp);
         }
     }
 
@@ -1102,8 +1268,6 @@ startElement(
     }
     memset(node, 0, sizeof(domNode));
     node->nodeType      = ELEMENT_NODE;
-    node->nodeFlags     = 0;
-    node->namespace     = 0;
     node->nodeName      = (char *)&(h->key);
     node->nodeNumber    = NODE_NO(info->document);
     node->ownerDocument = info->document;
@@ -1151,8 +1315,9 @@ startElement(
     if (info->storeLineColumn) {
         lc = (domLineColumn*) ( ((char*)node) + sizeof(domNode));
         node->nodeFlags |= HAS_LINE_COLUMN;
-        lc->line         = XML_GetCurrentLineNumber(info->parser);
-        lc->column       = XML_GetCurrentColumnNumber(info->parser);
+        lc->line         = XML_GetCurrentLineNumber (info->parser);
+        lc->column       = XML_GetCurrentColumnNumber (info->parser);
+        lc->byteIndex    = XML_GetCurrentByteIndex (info->parser);
     }
 
 
@@ -1161,100 +1326,109 @@ startElement(
     |   process namespace declarations
     |
     \-------------------------------------------------------------*/
-#ifdef TDOM_NS
-    for (atPtr = atts; atPtr[0] && atPtr[1]; atPtr += 2) {
+    if (!info->ignorexmlns) {
+        for (atPtr = atts; atPtr[0] && atPtr[1]; atPtr += 2) {
 
-        if (strncmp(atPtr[0], "xmlns", 5) == 0) {
-            xmlns = atPtr[0];
-            newNS = 1;
-            if (xmlns[5] == ':') {
-                if (domIsNamespaceInScope (info->activeNS, info->activeNSpos,
-                                           &(xmlns[6]), atPtr[1])) {
-                    ns = domLookupPrefix (info->currentNode, &(xmlns[6]));
-                    newNS = 0;
+            if (strncmp(atPtr[0], "xmlns", 5) == 0) {
+                xmlns = atPtr[0];
+                newNS = 1;
+                if (xmlns[5] == ':') {
+                    if (atPtr[1][0] == '\0') {
+                        Tcl_SetResult (info->interp, "Missing URI in Namespace "
+                               "declaration", NULL);
+                        XML_StopParser(info->parser, 0);
+                        return;
+                    }
+                    if (domIsNamespaceInScope (info->activeNS, info->activeNSpos,
+                                               &(xmlns[6]), atPtr[1])) {
+                        ns = domLookupPrefix (info->currentNode, &(xmlns[6]));
+                        newNS = 0;
+                    }
+                    else {
+                        ns = domNewNamespace(info->document, &xmlns[6], atPtr[1]);
+                    }
+                } else {
+                    ns = domNewNamespace(info->document, "", atPtr[1]);
                 }
-                else {
-                    ns = domNewNamespace(info->document, &xmlns[6], atPtr[1]);
+                if (newNS) {
+                    /* push active namespace */
+                    info->activeNSpos++;
+                    if (info->activeNSpos >= info->activeNSsize) {
+                        info->activeNS = (domActiveNS*) REALLOC(
+                            (char*)info->activeNS,
+                            sizeof(domActiveNS) * 2 * info->activeNSsize);
+                        info->activeNSsize = 2 * info->activeNSsize;
+                    }
+                    info->activeNS[info->activeNSpos].depth     = info->depth;
+                    info->activeNS[info->activeNSpos].namespace = ns;
                 }
+
+                h = Tcl_CreateHashEntry(&HASHTAB(info->document, tdom_attrNames),
+                                        atPtr[0], &hnew);
+                attrnode = (domAttrNode*) domAlloc(sizeof(domAttrNode));
+                memset(attrnode, 0, sizeof(domAttrNode));
+                attrnode->nodeType    = ATTRIBUTE_NODE;
+                attrnode->nodeFlags   = IS_NS_NODE;
+                attrnode->namespace   = ns->index;
+                attrnode->nodeName    = (char *)&(h->key);
+                attrnode->parentNode  = node;
+                len = strlen(atPtr[1]);
+                attrnode->valueLength = (domLength)len;
+                attrnode->nodeValue   = (char*)MALLOC(len+1);
+                strcpy(attrnode->nodeValue, atPtr[1]);
+                if (node->firstAttr) {
+                    lastAttr->nextSibling = attrnode;
+                } else {
+                    node->firstAttr = attrnode;
+                }
+                lastAttr = attrnode;
+            }
+
+        }
+
+        /*----------------------------------------------------------
+          |   look for namespace of element
+          \---------------------------------------------------------*/
+        domSplitQName (name, tagPrefix, &localname);
+        for (pos = info->activeNSpos; pos >= 0; pos--) {
+            if (  ((tagPrefix[0] == '\0')
+                   && (info->activeNS[pos].namespace->prefix[0] == '\0'))
+                  || ((tagPrefix[0] != '\0') 
+                      && (info->activeNS[pos].namespace->prefix[0] != '\0')
+                      && (strcmp(tagPrefix, 
+                                 info->activeNS[pos].namespace->prefix) == 0))
+                ) {
+                if (info->activeNS[pos].namespace->prefix[0] == '\0'
+                    && info->activeNS[pos].namespace->uri[0] == '\0'
+                    && tagPrefix[0] == '\0') {
+                    /* xml-names rec. 5.2: "The default namespace can be
+                       set to the empty string. This has the same effect,
+                       within the scope of the declaration, of there being
+                       no default namespace." */
+                    goto elemNSfound;
+                }
+                node->namespace = info->activeNS[pos].namespace->index;
+                DBG(fprintf(stderr, "tag='%s' uri='%s' \n",
+                            node->nodeName,
+                            info->activeNS[pos].namespace->uri);
+                    )
+                    goto elemNSfound;
+            }
+        }
+        if (tagPrefix[0] != '\0') {
+            if (strcmp (tagPrefix, "xml")==0) {
+                node->namespace = info->document->rootNode->firstAttr->namespace;
             } else {
-                ns = domNewNamespace(info->document, "", atPtr[1]);
+                /* Since where here, this means, the element has a
+                   up to now not declared namespace prefix. */
+                Tcl_SetResult (info->interp, "Namespace prefix is not "
+                               "defined", NULL);
+                XML_StopParser(info->parser, 0);
+                return;
             }
-            if (newNS) {
-                /* push active namespace */
-                info->activeNSpos++;
-                if (info->activeNSpos >= info->activeNSsize) {
-                    info->activeNS = (domActiveNS*) REALLOC(
-                        (char*)info->activeNS,
-                        sizeof(domActiveNS) * 2 * info->activeNSsize);
-                    info->activeNSsize = 2 * info->activeNSsize;
-                }
-                info->activeNS[info->activeNSpos].depth     = info->depth;
-                info->activeNS[info->activeNSpos].namespace = ns;
-            }
-
-            h = Tcl_CreateHashEntry(&HASHTAB(info->document, tdom_attrNames),
-                                    atPtr[0], &hnew);
-            attrnode = (domAttrNode*) domAlloc(sizeof(domAttrNode));
-            memset(attrnode, 0, sizeof(domAttrNode));
-            attrnode->nodeType    = ATTRIBUTE_NODE;
-            attrnode->nodeFlags   = IS_NS_NODE;
-            attrnode->namespace   = ns->index;
-            attrnode->nodeName    = (char *)&(h->key);
-            attrnode->parentNode  = node;
-            len = strlen(atPtr[1]);
-            if (TclOnly8Bits && info->encoding_8bit) {
-                tdom_Utf8to8Bit(info->encoding_8bit, atPtr[1], &len);
-            }
-            attrnode->valueLength = len;
-            attrnode->nodeValue   = (char*)MALLOC(len+1);
-            strcpy(attrnode->nodeValue, atPtr[1]);
-            if (node->firstAttr) {
-                lastAttr->nextSibling = attrnode;
-            } else {
-                node->firstAttr = attrnode;
-            }
-            lastAttr = attrnode;
-        }
-
-    }
-
-    /*----------------------------------------------------------
-    |   look for namespace of element
-    \---------------------------------------------------------*/
-    domSplitQName (name, tagPrefix, &localname);
-    for (pos = info->activeNSpos; pos >= 0; pos--) {
-        if (  ((tagPrefix[0] == '\0') && (info->activeNS[pos].namespace->prefix[0] == '\0'))
-           || ((tagPrefix[0] != '\0') && (info->activeNS[pos].namespace->prefix[0] != '\0')
-               && (strcmp(tagPrefix, info->activeNS[pos].namespace->prefix) == 0))
-        ) {
-            if (info->activeNS[pos].namespace->prefix[0] == '\0'
-                && info->activeNS[pos].namespace->uri[0] == '\0'
-                && tagPrefix[0] == '\0') {
-                /* xml-names rec. 5.2: "The default namespace can be
-                   set to the empty string. This has the same effect,
-                   within the scope of the declaration, of there being
-                   no default namespace." */
-                goto elemNSfound;
-            }
-            node->namespace = info->activeNS[pos].namespace->index;
-            DBG(fprintf(stderr, "tag='%s' uri='%s' \n",
-                        node->nodeName,
-                        info->activeNS[pos].namespace->uri);
-            )
-            goto elemNSfound;
         }
     }
-    if (tagPrefix[0] != '\0') {
-        if (strcmp (tagPrefix, "xml")==0) {
-            node->namespace = info->document->rootNode->firstAttr->namespace;
-        } else {
-            /* Since where here, this means, the element has a
-               up to now not declared namespace prefix. We probably
-               should return this as an error, shouldn't we?*/
-        }
-    }
- elemNSfound:
-#endif
+elemNSfound:
 
     /*--------------------------------------------------------------
     |   add the attribute nodes
@@ -1262,19 +1436,19 @@ startElement(
     \-------------------------------------------------------------*/
     if ((idatt = XML_GetIdAttributeIndex (info->parser)) != -1) {
         if (!info->document->ids) {
-            info->document->ids = MALLOC (sizeof (Tcl_HashTable));
+            info->document->ids = TMALLOC (Tcl_HashTable);
             Tcl_InitHashTable (info->document->ids, TCL_STRING_KEYS);
         }
         h = Tcl_CreateHashEntry (info->document->ids,
                                  atts[idatt+1],
                                  &hnew);
         /* if hnew isn't 1 this is a validation error. Hm, no clear way
-           to report this. And more, xslt and xpath can process not
+           to report this. And more, XSLT and XPath can process not
            valid XML, the spec mentioned this even within the context
            of id(). If some elements share the same ID, the first in
            document order should be used. Doing it this way, this is
            guaranteed for unchanged DOM trees. There are problems, if
-           the DOM tree is changed, befor using id() */
+           the DOM tree is changed, before using id() */
         if (hnew) {
             Tcl_SetHashValue (h, node);
         }
@@ -1285,12 +1459,11 @@ startElement(
     /* lastAttr already set right, either to NULL above, or to the last
        NS attribute */
     for (atPtr = atts; atPtr[0] && atPtr[1]; atPtr += 2) {
-
-#ifdef TDOM_NS
-        if (strncmp(atPtr[0], "xmlns", 5) == 0) {
-            continue;
+        if (!info->ignorexmlns) {
+            if (strncmp(atPtr[0], "xmlns", 5) == 0) {
+                continue;
+            }
         }
-#endif
         h = Tcl_CreateHashEntry(&HASHTAB(info->document, tdom_attrNames),
                                 atPtr[0], &hnew);
         attrnode = (domAttrNode*) domAlloc(sizeof(domAttrNode));
@@ -1298,17 +1471,11 @@ startElement(
         attrnode->nodeType = ATTRIBUTE_NODE;
         if (atPtr == idAttPtr) {
             attrnode->nodeFlags |= IS_ID_ATTRIBUTE;
-        } else {
-            attrnode->nodeFlags = 0;
         }
-        attrnode->namespace   = 0;
         attrnode->nodeName    = (char *)&(h->key);
         attrnode->parentNode  = node;
         len = strlen(atPtr[1]);
-        if (TclOnly8Bits && info->encoding_8bit) {
-            tdom_Utf8to8Bit(info->encoding_8bit, atPtr[1], &len);
-        }
-        attrnode->valueLength = len;
+        attrnode->valueLength = (domLength)len;
         attrnode->nodeValue   = (char*)MALLOC(len+1);
         strcpy(attrnode->nodeValue, (char *)atPtr[1]);
 
@@ -1319,39 +1486,57 @@ startElement(
         }
         lastAttr = attrnode;
 
-#ifdef TDOM_NS
-        /*----------------------------------------------------------
-        |   look for attribute namespace
-        \---------------------------------------------------------*/
-        domSplitQName (attrnode->nodeName, prefix, &localname);
-        if (prefix[0] != '\0') {
-            for (pos = info->activeNSpos; pos >= 0; pos--) {
-                if (  ((prefix[0] == '\0') && (info->activeNS[pos].namespace->prefix[0] == '\0'))
-                      || ((prefix[0] != '\0') && (info->activeNS[pos].namespace->prefix[0] != '\0')
-                          && (strcmp(prefix, info->activeNS[pos].namespace->prefix) == 0))
-                    ) {
-                    attrnode->namespace = info->activeNS[pos].namespace->index;
-                    DBG(fprintf(stderr, "attr='%s' uri='%s' \n",
-                                attrnode->nodeName,
-                                info->activeNS[pos].namespace->uri);
-                        )
-                    goto attrNSfound;
+        if (!info->ignorexmlns) {
+            /*----------------------------------------------------------
+              |   look for attribute namespace
+              \---------------------------------------------------------*/
+            domSplitQName (attrnode->nodeName, prefix, &localname);
+            if (prefix[0] != '\0') {
+                for (pos = info->activeNSpos; pos >= 0; pos--) {
+                    if (  ((prefix[0] == '\0') 
+                           && (info->activeNS[pos].namespace->prefix[0] == '\0'))
+                          || ((prefix[0] != '\0') 
+                              && (info->activeNS[pos].namespace->prefix[0] != '\0')
+                              && (strcmp(prefix, info->activeNS[pos].namespace->prefix) == 0))
+                        ) {
+                        attrnode->namespace = info->activeNS[pos].namespace->index;
+                        DBG(fprintf(stderr, "attr='%s' uri='%s' \n",
+                                    attrnode->nodeName,
+                                    info->activeNS[pos].namespace->uri);
+                            )
+                            goto attrNSfound;
+                    }
                 }
+                if (strcmp (prefix, "xml")==0) {
+                    attrnode->namespace = 
+                        info->document->rootNode->firstAttr->namespace;
+                } else {
+                    /* Since where here, this means, the attribute has a
+                       up to now not declared namespace prefix. We probably
+                       should return this as an error, shouldn't we?*/
+                }
+            attrNSfound:
+                ;
             }
-            if (strcmp (prefix, "xml")==0) {
-                attrnode->namespace = 
-                    info->document->rootNode->firstAttr->namespace;
-            } else {
-                /* Since where here, this means, the attribute has a
-                   up to now not declared namespace prefix. We probably
-                   should return this as an error, shouldn't we?*/
-            }
-        attrNSfound:
-            ;
         }
-#endif
     }
-
+#ifndef TDOM_NO_SCHEMA
+    if (info->sdata) {
+        if (tDOM_probeElement (info->interp, info->sdata, node->nodeName,
+                          node->namespace ?
+                          info->document->namespaces[node->namespace-1]->uri
+                          : NULL)
+            != TCL_OK) {
+            XML_StopParser(info->parser, 0);
+        } else {
+            if (tDOM_probeDomAttributes (info->interp, info->sdata,
+                                    node->firstAttr)
+                != TCL_OK) {
+                XML_StopParser(info->parser, 0);
+            }
+        }
+    }
+#endif
     info->depth++;
 }
 
@@ -1362,7 +1547,7 @@ startElement(
 static void
 endElement (
     void        *userData,
-    const char  *name
+    const char  *UNUSED(name)
 )
 {
     domReadInfo  *info = userData;
@@ -1370,14 +1555,14 @@ endElement (
     DispatchPCDATA (info);
     
     info->depth--;
-#ifdef TDOM_NS
-    /* pop active namespaces */
-    while ( (info->activeNSpos >= 0) &&
-            (info->activeNS[info->activeNSpos].depth == info->depth) )
-    {
-        info->activeNSpos--;
+    if (!info->ignorexmlns) {
+        /* pop active namespaces */
+        while ( (info->activeNSpos >= 0) &&
+                (info->activeNS[info->activeNSpos].depth == info->depth) )
+        {
+            info->activeNSpos--;
+        }
     }
-#endif
 
     if (info->depth != -1) {
         info->currentNode = info->currentNode->parentNode;
@@ -1390,6 +1575,13 @@ endElement (
             info->baseURIstackPos--;
         }
     }
+#ifndef TDOM_NO_SCHEMA
+    if (info->sdata) {
+        if (tDOM_probeElementEnd (info->interp, info->sdata) != TCL_OK) {
+            XML_StopParser(info->parser, 0);
+        }
+    }
+#endif
 }
 
 /*---------------------------------------------------------------------------
@@ -1404,10 +1596,57 @@ characterDataHandler (
 )
 {
     domReadInfo   *info = userData;
-
+    
     Tcl_DStringAppend (info->cdata, s, len);
+    if (info->storeLineColumn) {
+        /* This works because the result of XML_GetCurrentLineNumber()
+         * is always at least 1 */
+        if (!info->textStartLine) {
+            info->textStartLine = (domLength)XML_GetCurrentLineNumber (info->parser);
+            info->textStartColumn = (domLength)XML_GetCurrentColumnNumber (info->parser);
+            info->textStartByteIndex = (domLength)XML_GetCurrentByteIndex (info->parser);
+        }
+    }
+    
     return;
     
+}
+
+/*---------------------------------------------------------------------------
+|   startCDATA
+|
+\--------------------------------------------------------------------------*/
+static void
+startCDATA (
+    void        *userData
+    )
+{
+    domReadInfo   *info = userData;
+
+    DispatchPCDATA (info);
+    info->cdataSection = 1;
+    if (info->storeLineColumn) {
+        if (!info->textStartLine) {
+            info->textStartLine = (domLength)XML_GetCurrentLineNumber (info->parser);
+            info->textStartColumn = (domLength)XML_GetCurrentColumnNumber (info->parser);
+            info->textStartByteIndex = (domLength)XML_GetCurrentByteIndex (info->parser);
+        }
+    }
+}
+
+/*---------------------------------------------------------------------------
+|   endCDATA
+|
+\--------------------------------------------------------------------------*/
+static void
+endCDATA (
+    void        *userData
+    )
+{
+    domReadInfo   *info = userData;
+    
+    DispatchPCDATA (info);
+    info->cdataSection = 0;
 }
 
 /*---------------------------------------------------------------------------
@@ -1424,20 +1663,33 @@ DispatchPCDATA (
     domLineColumn *lc;
     Tcl_HashEntry *h;
     char          *s;
-    int            len, hnew;
+    int            hnew, only_whites;
+    domLength      len;
     
-    s = Tcl_DStringValue (info->cdata);
     len = Tcl_DStringLength (info->cdata);
-    if (!len) return;
-    
-    if (TclOnly8Bits && info->encoding_8bit) {
-        tdom_Utf8to8Bit( info->encoding_8bit, s, &len);
+#ifndef TDOM_NO_SCHEMA
+    if (!len && !info->cdataSection
+        && !(info->sdata
+             && info->sdata->stack
+             && info->sdata->stack->pattern->flags & CONSTRAINT_TEXT_CHILD)) {
+        info->textStartLine = 0;
+        return;
     }
-    parentNode = info->currentNode;
-    if (!parentNode) return;
+#else
+    if (!len && !info->cdataSection) {
+        info->textStartLine = 0;
+        return;
+    }
+#endif
+    s = Tcl_DStringValue (info->cdata);
     
+    parentNode = info->currentNode;
+    if (!parentNode) {
+        return;
+    }
     if (   parentNode->lastChild 
-        && parentNode->lastChild->nodeType == TEXT_NODE) {
+        && parentNode->lastChild->nodeType == TEXT_NODE
+        && !info->cdataSection) {
 
         /* normalize text node, i.e. there are no adjacent text nodes */
         node = (domTextNode*)parentNode->lastChild;
@@ -1445,11 +1697,12 @@ DispatchPCDATA (
         memmove(node->nodeValue + node->valueLength, s, len);
         node->valueLength += len;
 
+        only_whites = 0;
     } else {
 
         if (info->ignoreWhiteSpaces) {
             char *pc;
-            int   i, only_whites;
+            int   i;
 
             only_whites = 1;
             for (i=0, pc = s; i < len; i++, pc++) {
@@ -1462,8 +1715,7 @@ DispatchPCDATA (
                 }
             }
             if (only_whites) {
-                Tcl_DStringSetLength (info->cdata, 0);
-                return;
+                goto checkTextConstraints;
             }
         }
 
@@ -1474,18 +1726,21 @@ DispatchPCDATA (
             node = (domTextNode*) domAlloc(sizeof(domTextNode));
         }
         memset(node, 0, sizeof(domTextNode));
-        node->nodeType    = TEXT_NODE;
-        node->nodeFlags   = 0;
-        node->namespace   = 0;
+        if (info->cdataSection)
+            node->nodeType    = CDATA_SECTION_NODE;
+        else 
+            node->nodeType    = TEXT_NODE;
         node->nodeNumber  = NODE_NO(info->document);
         node->valueLength = len;
         node->nodeValue   = (char*)MALLOC(len);
         memmove(node->nodeValue, s, len);
 
         node->ownerDocument = info->document;
-        node->parentNode = parentNode;
+        if (info->currentNode) {
+            node->parentNode = parentNode;
+        }
         if (parentNode->nodeType == ELEMENT_NODE) {
-            if (parentNode->firstChild)  {
+            if (parentNode->lastChild)  {
                 parentNode->lastChild->nextSibling = (domNode*)node;
                 node->previousSibling = parentNode->lastChild;
             } else {
@@ -1506,10 +1761,21 @@ DispatchPCDATA (
         if (info->storeLineColumn) {
             lc = (domLineColumn*) ( ((char*)node) + sizeof(domTextNode) );
             node->nodeFlags |= HAS_LINE_COLUMN;
-            lc->line         = XML_GetCurrentLineNumber(info->parser);
-            lc->column       = XML_GetCurrentColumnNumber(info->parser);
+            lc->line         = info->textStartLine;
+            lc->column       = info->textStartColumn;
+            lc->byteIndex    = info->textStartByteIndex;
         }
     }
+checkTextConstraints:
+#ifndef TDOM_NO_SCHEMA
+    if (info->sdata) {
+        if (tDOM_probeText (info->interp, info->sdata, s, &only_whites)
+            != TCL_OK) {
+            XML_StopParser(info->parser, 0);
+        }
+    }
+#endif
+    info->textStartLine = 0;
     Tcl_DStringSetLength (info->cdata, 0);
 }
 
@@ -1528,7 +1794,8 @@ commentHandler (
     domTextNode   *node;
     domNode       *parentNode;
     domLineColumn *lc;
-    int            len, hnew;
+    size_t         len;
+    int            hnew;
     Tcl_HashEntry *h;
 
     if (info->insideDTD) {
@@ -1539,9 +1806,6 @@ commentHandler (
     DispatchPCDATA (info);
 
     len = strlen(s);
-    if (TclOnly8Bits && info->encoding_8bit) {
-        tdom_Utf8to8Bit(info->encoding_8bit, s, &len);
-    }
     parentNode = info->currentNode;
 
     if (info->storeLineColumn) {
@@ -1552,10 +1816,8 @@ commentHandler (
     }
     memset(node, 0, sizeof(domTextNode));
     node->nodeType    = COMMENT_NODE;
-    node->nodeFlags   = 0;
-    node->namespace   = 0;
     node->nodeNumber  = NODE_NO(info->document);
-    node->valueLength = len;
+    node->valueLength = (domLength)len;
     node->nodeValue   = (char*)MALLOC(len);
     memmove(node->nodeValue, s, len);
 
@@ -1591,8 +1853,9 @@ commentHandler (
     if (info->storeLineColumn) {
         lc = (domLineColumn*) ( ((char*)node) + sizeof(domTextNode) );
         node->nodeFlags |= HAS_LINE_COLUMN;
-        lc->line         = XML_GetCurrentLineNumber(info->parser);
+        lc->line         = XML_GetCurrentLineNumber (info->parser);
         lc->column       = XML_GetCurrentColumnNumber(info->parser);
+        lc->byteIndex    = XML_GetCurrentByteIndex (info->parser);
     }
 }
 
@@ -1612,7 +1875,8 @@ processingInstructionHandler(
     domReadInfo                  *info = userData;
     domNode                      *parentNode;
     domLineColumn                *lc;
-    int                           len,hnew;
+    size_t                        len;
+    int                           hnew;
     Tcl_HashEntry                *h;
 
     if (info->insideDTD) {
@@ -1635,8 +1899,6 @@ processingInstructionHandler(
     }
     memset(node, 0, sizeof(domProcessingInstructionNode));
     node->nodeType    = PROCESSING_INSTRUCTION_NODE;
-    node->nodeFlags   = 0;
-    node->namespace   = 0;
     node->nodeNumber  = NODE_NO(info->document);
 
     if (info->baseURIstack[info->baseURIstackPos].baseURI 
@@ -1649,18 +1911,12 @@ processingInstructionHandler(
     }
 
     len = strlen(target);
-    if (TclOnly8Bits && info->encoding_8bit) {
-        tdom_Utf8to8Bit(info->encoding_8bit, target, &len);
-    }
-    node->targetLength = len;
+    node->targetLength = (domLength)len;
     node->targetValue  = (char*)MALLOC(len);
     memmove(node->targetValue, target, len);
 
     len = strlen(data);
-    if (TclOnly8Bits && info->encoding_8bit) {
-        tdom_Utf8to8Bit(info->encoding_8bit, data, &len);
-    }
-    node->dataLength = len;
+    node->dataLength = (domLength)len;
     node->dataValue  = (char*)MALLOC(len);
     memmove(node->dataValue, data, len);
 
@@ -1686,8 +1942,9 @@ processingInstructionHandler(
     if (info->storeLineColumn) {
         lc = (domLineColumn*)(((char*)node)+sizeof(domProcessingInstructionNode));
         node->nodeFlags |= HAS_LINE_COLUMN;
-        lc->line         = XML_GetCurrentLineNumber(info->parser);
+        lc->line         = XML_GetCurrentLineNumber (info->parser);
         lc->column       = XML_GetCurrentColumnNumber(info->parser);
+        lc->byteIndex    = XML_GetCurrentByteIndex (info->parser);
     }
 }
 
@@ -1699,12 +1956,12 @@ static void
 entityDeclHandler (
     void       *userData,
     const char *entityName,
-    int         is_parameter_entity,
-    const char *value,
-    int         value_length,
-    const char *base,
+    int         UNUSED(is_parameter_entity),
+    const char *UNUSED(value),
+    int         UNUSED(value_length),
+    const char *UNUSED(base),
     const char *systemId,
-    const char *publicId,
+    const char *UNUSED(publicId),
     const char *notationName
 )
 {
@@ -1714,7 +1971,7 @@ entityDeclHandler (
 
     if (notationName) {
         if (!info->document->unparsedEntities) {
-            info->document->unparsedEntities = MALLOC (sizeof (Tcl_HashTable));
+            info->document->unparsedEntities = TMALLOC (Tcl_HashTable);
             Tcl_InitHashTable (info->document->unparsedEntities, 
                                TCL_STRING_KEYS);
         }
@@ -1733,22 +1990,25 @@ entityDeclHandler (
 static int
 externalEntityRefHandler (
     XML_Parser  parser,
-    CONST char *openEntityNames,
-    CONST char *base,
-    CONST char *systemId,
-    CONST char *publicId
+    const char *openEntityNames,
+    const char *base,
+    const char *systemId,
+    const char *publicId
 )
 {
     domReadInfo   *info = (domReadInfo *) XML_GetUserData (parser);
 
     Tcl_Obj *cmdPtr, *resultObj, *resultTypeObj, *extbaseObj, *xmlstringObj;
     Tcl_Obj *channelIdObj;
-    int result, mode, done, byteIndex, i;
-    size_t len;
-    int tclLen;
+    int result, mode, done, keepresult = 0;
+    domLength len, tclLen;
     XML_Parser extparser, oldparser = NULL;
-    char buf[4096], *resultType, *extbase, *xmlstring, *channelId, s[50];
+    char buf[4096], *resultType, *extbase, *xmlstring, *xmlstringstart,
+        *channelId, s[50];
     Tcl_Channel chan = (Tcl_Channel) NULL;
+    enum XML_Status status;
+    XML_Index storedNextFeedbackPosition;
+    const char *interpResult;
 
     if (info->document->extResolver == NULL) {
         Tcl_AppendResult (info->interp, "Can't read external entity \"",
@@ -1767,7 +2027,7 @@ externalEntityRefHandler (
 
     if (base) {
         Tcl_ListObjAppendElement(info->interp, cmdPtr,
-                                 Tcl_NewStringObj(base, strlen(base)));
+                                 Tcl_NewStringObj(base, (domLength)strlen(base)));
     } else {
         Tcl_ListObjAppendElement(info->interp, cmdPtr,
                                  Tcl_NewObj());
@@ -1780,7 +2040,7 @@ externalEntityRefHandler (
        == NULL. */
     if (systemId) {
         Tcl_ListObjAppendElement(info->interp, cmdPtr,
-                                 Tcl_NewStringObj(systemId, strlen(systemId)));
+                                 Tcl_NewStringObj(systemId, (domLength)strlen(systemId)));
     } else {
         Tcl_ListObjAppendElement(info->interp, cmdPtr,
                                  Tcl_NewObj());
@@ -1788,23 +2048,20 @@ externalEntityRefHandler (
 
     if (publicId) {
         Tcl_ListObjAppendElement(info->interp, cmdPtr,
-                                 Tcl_NewStringObj(publicId, strlen(publicId)));
+                                 Tcl_NewStringObj(publicId, (domLength)strlen(publicId)));
     } else {
         Tcl_ListObjAppendElement(info->interp, cmdPtr,
                                  Tcl_NewObj());
     }
 
  
-#if TclOnly8Bits
-    result = Tcl_GlobalEvalObj(info->interp, cmdPtr);
-#else
     result = Tcl_EvalObjEx (info->interp, cmdPtr, 
                             TCL_EVAL_DIRECT | TCL_EVAL_GLOBAL);
-#endif
 
     Tcl_DecrRefCount(cmdPtr);
 
     if (result != TCL_OK) {
+        info->status = result;
         return 0;
     }
 
@@ -1824,14 +2081,13 @@ externalEntityRefHandler (
     resultType = Tcl_GetString(resultTypeObj);
 
     if (strcmp (resultType, "string") == 0) {
-        result = Tcl_ListObjIndex (info->interp, resultObj, 2, &xmlstringObj);
-        xmlstring = Tcl_GetString(xmlstringObj);
-        len = strlen (xmlstring);
+        Tcl_ListObjIndex (info->interp, resultObj, 2, &xmlstringObj);
+        xmlstring = Tcl_GetStringFromObj (xmlstringObj, &len);
         chan = NULL;
     } else if (strcmp (resultType, "channel") == 0) {
         xmlstring = NULL;
         len = 0;
-        result = Tcl_ListObjIndex (info->interp, resultObj, 2, &channelIdObj);
+        Tcl_ListObjIndex (info->interp, resultObj, 2, &channelIdObj);
         channelId = Tcl_GetString(channelIdObj);
         chan = Tcl_GetChannel (info->interp, channelId, &mode);
         if (chan == (Tcl_Channel) NULL) {
@@ -1866,71 +2122,105 @@ externalEntityRefHandler (
     oldparser = info->parser;
     info->parser = extparser;
     XML_SetBase (extparser, extbase);
-
+    storedNextFeedbackPosition = info->nextFeedbackPosition;
+    info->nextFeedbackPosition = info->feedbackAfter;
+    
+    Tcl_ResetResult (info->interp);
+    result = 1;
+    xmlstringstart = xmlstring;
     if (chan == NULL) {
-        if (!XML_Parse(extparser, xmlstring, strlen (xmlstring), 1)) {
-            Tcl_ResetResult (info->interp);
-            sprintf(s, "%ld", XML_GetCurrentLineNumber(extparser));
-            Tcl_AppendResult(info->interp, "error \"",
-                             XML_ErrorString(XML_GetErrorCode(extparser)),
-                             "\" in entity \"", systemId,
-                             "\" at line ", s, " character ", NULL);
-            sprintf(s, "%ld", XML_GetCurrentColumnNumber(extparser));
-            Tcl_AppendResult(info->interp, s, NULL);
-            byteIndex = XML_GetCurrentByteIndex(extparser);
-            if (byteIndex != -1) {
-                Tcl_AppendResult(info->interp, "\n\"", NULL);
-                s[1] = '\0';
-                for (i=-20; i < 40; i++) {
-                    if ((byteIndex+i)>=0) {
-                        if (xmlstring[byteIndex+i]) {
-                            s[0] = xmlstring[byteIndex+i];
-                            Tcl_AppendResult(info->interp, s, NULL);
-                            if (i==0) {
-                                Tcl_AppendResult(info->interp,
-                                                 " <--Error-- ", NULL);
-                            }
-                        } else {
-                            break;
-                        }
-                    }
-                }
-                Tcl_AppendResult(info->interp, "\"",NULL);
-            } 
-            Tcl_DecrRefCount (resultObj);
-            XML_ParserFree (extparser);
-            info->parser = oldparser;
-            return 0;
+        do {
+            done = (len < TDOM_PCS);
+            status = XML_Parse (extparser, xmlstring,
+                                (int)(done ? len : TDOM_PCS), done);
+            if (!done) {
+                xmlstring += TDOM_PCS;
+                len -= TDOM_PCS;
+            }
+        }  while (!done && status == XML_STATUS_OK);
+        switch (status) {
+        case XML_STATUS_ERROR:
+            interpResult = Tcl_GetStringResult(info->interp);
+            if (interpResult[0] == '\0') {
+                tcldom_reportErrorLocation (
+                    info->interp, 20, 40, XML_GetCurrentLineNumber(extparser),
+                    XML_GetCurrentColumnNumber(extparser), xmlstringstart,
+                    systemId, XML_GetCurrentByteIndex(extparser),
+                    XML_ErrorString(XML_GetErrorCode(extparser))
+                    );
+            } else {
+                sprintf(s, "%" TDOM_LS_MODIFIER "d",
+                        XML_GetCurrentLineNumber(extparser));
+                Tcl_AppendResult(info->interp, ", referenced in entity \"",
+                                 systemId, 
+                                 "\" at line ", s, " character ", NULL);
+                sprintf(s, "%" TDOM_LS_MODIFIER "d",
+                        XML_GetCurrentColumnNumber(extparser));
+                Tcl_AppendResult(info->interp, s, NULL);
+            }
+            keepresult = 1;
+            result = 0;
+            break;
+        case XML_STATUS_SUSPENDED:
+            XML_StopParser (oldparser, 1);
+            keepresult = 1;
+            break;
+        default:
+            break;
         }
     } else {
         do {
             len = Tcl_Read (chan, buf, sizeof(buf));
             done = len < sizeof(buf);
-            if (!XML_Parse (extparser, buf, len, done)) {
-                Tcl_ResetResult (info->interp);
-                sprintf(s, "%ld", XML_GetCurrentLineNumber(extparser));
-                Tcl_AppendResult(info->interp, "error \"",
-                                 XML_ErrorString(XML_GetErrorCode(extparser)),
-                                 "\" in entity \"", systemId,
-                                 "\" at line ", s, " character ", NULL);
-                sprintf(s, "%ld", XML_GetCurrentColumnNumber(extparser));
-                Tcl_AppendResult(info->interp, s, NULL);
-                Tcl_DecrRefCount (resultObj);
-                XML_ParserFree (extparser);
-                info->parser = oldparser;
-                return 0;
+            status = XML_Parse (extparser, buf, (int)len, done);
+            switch (status) {
+            case XML_STATUS_ERROR:
+                interpResult = Tcl_GetStringResult(info->interp);
+                sprintf(s, "%" TDOM_LS_MODIFIER "d",
+                        XML_GetCurrentLineNumber(extparser));
+                if (interpResult[0] == '\0') {
+                    Tcl_ResetResult (info->interp);
+                    Tcl_AppendResult(info->interp, "error \"",
+                                     XML_ErrorString(XML_GetErrorCode(extparser)),
+                                     "\" in entity \"", systemId,
+                                     "\" at line ", s, " character ", NULL);
+                    sprintf(s, "%" TDOM_LS_MODIFIER "d",
+                            XML_GetCurrentColumnNumber(extparser));
+                    Tcl_AppendResult(info->interp, s, NULL);
+                } else {
+                    Tcl_AppendResult(info->interp, ", referenced in entity \"",
+                                     systemId, 
+                                     "\" at line ", s, " character ", NULL);
+                    sprintf(s, "%" TDOM_LS_MODIFIER "d",
+                            XML_GetCurrentColumnNumber(extparser));
+                    Tcl_AppendResult(info->interp, s, NULL);
+                }
+                result = 0;
+                keepresult = 1;
+                done = 1;
+                break;
+            case XML_STATUS_SUSPENDED:
+                XML_StopParser (oldparser, 1);
+                keepresult = 1;
+                done = 1;
+                break;
+            default:
+                break;
             }
         } while (!done);
     }
 
-    DispatchPCDATA (info);
-
+    if (result) {
+        DispatchPCDATA (info);
+    }
+    if (!keepresult) {
+        Tcl_ResetResult (info->interp);
+    }
     XML_ParserFree (extparser);
     info->parser = oldparser;
-
+    info->nextFeedbackPosition = storedNextFeedbackPosition;
     Tcl_DecrRefCount (resultObj);
-    Tcl_ResetResult (info->interp);
-    return 1;
+    return result;
 
  wrongScriptResult:
     Tcl_DecrRefCount (resultObj);
@@ -1939,6 +2229,7 @@ externalEntityRefHandler (
     if (oldparser) {
         info->parser = oldparser;
     }
+    info->status = TCL_ERROR;
     Tcl_AppendResult (info->interp, "The -externalentitycommand script "
                       "has to return a Tcl list with 3 elements.\n"
                       "Syntax: {string|channel|filename <baseurl> <data>}\n",
@@ -1953,10 +2244,10 @@ externalEntityRefHandler (
 static void
 startDoctypeDeclHandler (
     void       *userData,
-    const char *doctypeName,
+    const char *UNUSED(doctypeName),
     const char *sysid,
     const char *pubid,
-    int         has_internal_subset
+    int         UNUSED(has_internal_subset)
 )
 {
     domReadInfo                  *info = (domReadInfo *) userData;
@@ -1996,32 +2287,45 @@ domDocument *
 domReadDocument (
     XML_Parser  parser,
     char       *xml,
-    int         length,
+    domLength   length,
     int         ignoreWhiteSpaces,
-    TEncoding  *encoding_8bit,
+    int         keepCDATA,
     int         storeLineColumn,
+    int         ignorexmlns,
     int         feedbackAfter,
+    Tcl_Obj    *feedbackCmd,
     Tcl_Channel channel,
     const char *baseurl,
-    char       *extResolver,
+    Tcl_Obj    *extResolver,
     int         useForeignDTD,
+    int         forest,
     int         paramEntityParsing,
-    Tcl_Interp *interp
+#ifndef TDOM_NO_SCHEMA
+    SchemaData *sdata,
+#endif
+    Tcl_Interp *interp,
+    domParseForestErrorData *forestError,
+    int        *resultcode
 )
 {
-    int            done, tclLen;
-    size_t         len;
-    domReadInfo    info;
-    char           buf[8192];
-#if !TclOnly8Bits
-    Tcl_Obj       *bufObj;
-    Tcl_DString    dStr;
-    int            useBinary;
-    char          *str;
-#endif
-    domDocument   *doc = domCreateDoc(baseurl, storeLineColumn);
-
-    doc->extResolver = extResolver;
+    int             done;
+    domLength       tclLen, len;
+    enum XML_Status status;
+    domReadInfo     info;
+    char            buf[8192];
+    Tcl_Obj        *bufObj = NULL;
+    Tcl_DString     dStr;
+    int             useBinary = 0;
+    char           *str;
+    domDocument    *doc = domCreateDoc(baseurl, storeLineColumn);
+    domNode        *thisNode;
+    
+    if (extResolver) {
+        doc->extResolver = tdomstrdup (Tcl_GetString (extResolver));
+    }
+    if (ignorexmlns) {
+        doc->nodeFlags |= IGNORE_XMLNS;
+    }
 
     info.parser               = parser;
     info.document             = doc;
@@ -2030,10 +2334,13 @@ domReadDocument (
     info.ignoreWhiteSpaces    = ignoreWhiteSpaces;
     info.cdata                = (Tcl_DString*) MALLOC (sizeof (Tcl_DString));
     Tcl_DStringInit (info.cdata);
-    info.encoding_8bit        = encoding_8bit;
+    info.cdataSection         = 0;
     info.storeLineColumn      = storeLineColumn;
+    info.textStartLine        = 0;
+    info.ignorexmlns          = ignorexmlns;
     info.feedbackAfter        = feedbackAfter;
-    info.lastFeedbackPosition = 0;
+    info.feedbackCmd          = feedbackCmd;
+    info.nextFeedbackPosition = feedbackAfter;
     info.interp               = interp;
     info.activeNSpos          = -1;
     info.activeNSsize         = 8;
@@ -2044,7 +2351,11 @@ domReadDocument (
     info.baseURIstack         = (domActiveBaseURI*) 
         MALLOC (sizeof(domActiveBaseURI) * info.baseURIstackSize);
     info.insideDTD            = 0;
-
+    info.status               = 0;
+#ifndef TDOM_NO_SCHEMA
+    info.sdata                = sdata;
+#endif
+    
     XML_SetUserData(parser, &info);
     XML_SetBase (parser, baseurl);
     /* We must use XML_GetBase(), because XML_SetBase copies the baseURI,
@@ -2064,83 +2375,105 @@ domReadDocument (
                              (enum XML_ParamEntityParsing) paramEntityParsing);
     XML_SetDoctypeDeclHandler (parser, startDoctypeDeclHandler,
                                endDoctypeDeclHandler);
-
+    if (keepCDATA) {
+        XML_SetCdataSectionHandler(parser, startCDATA, endCDATA);
+    }
+    
+    if (forest) {
+        /* The created external entity parser inherits all the
+         * configuration and will happily parse a forest. */
+        parser = XML_ExternalEntityParserCreate (parser, "forest", 0);
+        info.parser = parser;
+        info.currentNode = doc->rootNode;
+    }
+    
     if (channel == NULL) {
-        if (!XML_Parse(parser, xml, length, 1)) {
-            FREE ( info.activeNS );
-            FREE ( info.baseURIstack );
-            Tcl_DStringFree (info.cdata);
-            FREE ( info.cdata);
-            domFreeDocument (doc, NULL, NULL);
-            return NULL;
-        }
+        do {
+            done = (length < TDOM_PCS);
+            status = XML_Parse (parser, xml,
+                                (int)(done ? length : TDOM_PCS), done);
+            if (!done) {
+                xml += TDOM_PCS;
+                length -= TDOM_PCS;
+            }
+        }  while (!done && status == XML_STATUS_OK);
     } else {
-#if !TclOnly8Bits
         Tcl_DStringInit (&dStr);
-        if (Tcl_GetChannelOption (interp, channel, "-encoding", &dStr) != TCL_OK) {
-            FREE ( (char*) info.activeNS );
-            FREE ( info.baseURIstack );
-            Tcl_DStringFree (info.cdata);
-            FREE ( info.cdata);
+        if (Tcl_GetChannelOption (interp, channel, "-encoding", &dStr)
+            != TCL_OK) {
             domFreeDocument (doc, NULL, NULL);
-            return NULL;
+            *resultcode = TCL_ERROR;
+            doc = NULL;
+            goto cleanup;
         }
-        if (strcmp (Tcl_DStringValue (&dStr), "identity")==0 ) useBinary = 1;
-        else useBinary = 0;
-        Tcl_DStringFree (&dStr);
-        if (useBinary) {
-            do {
-                len = Tcl_Read (channel, buf, sizeof(buf));
-                done = len < sizeof(buf);
-                if (!XML_Parse (parser, buf, len, done)) {
-                    FREE ( info.activeNS );
-                    FREE ( info.baseURIstack );
-                    Tcl_DStringFree (info.cdata);
-                    FREE ( info.cdata);
-                    domFreeDocument (doc, NULL, NULL);
-                    return NULL;
-                }
-            } while (!done);
+        if (strcmp (Tcl_DStringValue (&dStr), "utf-8")==0 ) {
+            useBinary = 1;
         } else {
             bufObj = Tcl_NewObj();
             Tcl_SetObjLength (bufObj, 6144);
-            do {
+        }
+        Tcl_DStringFree (&dStr);
+        do {
+            if (useBinary) {
+                len = Tcl_Read (channel, buf, sizeof(buf));
+                done = len < sizeof(buf);
+            } else {
                 len = Tcl_ReadChars (channel, bufObj, 1024, 0);
                 done = (len < 1024);
-                str = Tcl_GetStringFromObj(bufObj, &tclLen);
-                if (!XML_Parse (parser, str, tclLen, done)) {
-                    FREE ( info.activeNS );
-                    FREE ( info.baseURIstack );
-                    Tcl_DStringFree (info.cdata);
-                    FREE ( info.cdata);
-                    domFreeDocument (doc, NULL, NULL);
-                    Tcl_DecrRefCount (bufObj);
-                    return NULL;
-                }
-            } while (!done);
-            Tcl_DecrRefCount (bufObj);
-        }
-#else
-        do {
-            len = Tcl_Read (channel, buf, sizeof(buf));
-            done = len < sizeof(buf);
-            if (!XML_Parse (parser, buf, len, done)) {
-                FREE ( info.activeNS );
-                FREE ( info.baseURIstack );
-                domFreeDocument (doc, NULL, NULL);
-                Tcl_DStringFree (info.cdata);
-                FREE ( info.cdata);
-                return NULL;
+                str = Tcl_GetStringFromObj (bufObj, &tclLen);
             }
-        } while (!done);
-#endif
+            if (useBinary) {
+                status = XML_Parse (parser, buf, (int)len, done);
+            } else {
+                status = XML_Parse (parser, str, (int)tclLen, done);
+            }
+        } while (!done && status == XML_STATUS_OK);
     }
+    switch (status) {
+    case XML_STATUS_SUSPENDED:
+        DBG(fprintf(stderr, "XML_STATUS_SUSPENDED\n");)
+            if (info.status == TCL_BREAK) {
+                Tcl_ResetResult(interp);
+            }
+        /* fall through */
+    case XML_STATUS_ERROR:
+        DBG(fprintf(stderr, "XML_STATUS_ERROR\n");)
+        domFreeDocument (doc, NULL, NULL);
+        *resultcode = info.status;
+        doc = NULL;
+        if (forest) {
+            forestError->errorLine = XML_GetCurrentLineNumber(parser);
+            forestError->errorColumn = XML_GetCurrentColumnNumber(parser);
+            forestError->byteIndex = XML_GetCurrentByteIndex(parser);
+            forestError->errorCode = XML_GetErrorCode(parser);
+        }
+        break;
+    case XML_STATUS_OK:
+        if (forest) {
+            info.currentNode = doc->rootNode;
+            DispatchPCDATA (&info);
+            thisNode = doc->rootNode->firstChild;
+            while (thisNode) {
+                thisNode->parentNode = NULL;
+                thisNode = thisNode->nextSibling;
+            }
+        }
+        break;
+    }
+    if (bufObj) {
+        Tcl_DecrRefCount (bufObj);
+    }
+cleanup:
     FREE ( info.activeNS );
     FREE ( info.baseURIstack );
     Tcl_DStringFree (info.cdata);
     FREE ( info.cdata);
-
-    domSetDocumentElement (doc);
+    if (forest) {
+        /* This is the external entity parser, the main parser will be
+         * freed in caller context. */
+        XML_ParserFree (parser);
+    }
+    if (doc) domSetDocumentElement (doc);
 
     return doc;
 }
@@ -2170,8 +2503,9 @@ domException2String (
 int
 domGetLineColumn (
     domNode *node,
-    int     *line,
-    int     *column
+    XML_Size *line,
+    XML_Size *column,
+    XML_Index *byteIndex
 )
 {
     char *v;
@@ -2203,13 +2537,13 @@ domGetLineColumn (
         lc = (domLineColumn *)v;
         *line   = lc->line;
         *column = lc->column;
+        *byteIndex = lc->byteIndex;
         return 0;
     } else {
         return -1;
     }
 }
 
-#ifdef TDOM_NS
 domAttrNode *
 domCreateXMLNamespaceNode (
     domNode  *parent
@@ -2230,11 +2564,10 @@ domCreateXMLNamespaceNode (
     attr->namespace     = ns->index;
     attr->nodeName      = (char *)&(h->key);
     attr->parentNode    = parent;
-    attr->valueLength   = strlen (XML_NAMESPACE);
+    attr->valueLength   = (domLength)strlen (XML_NAMESPACE);
     attr->nodeValue     = tdomstrdup (XML_NAMESPACE);
     return attr;
 }
-#endif /* TDOM_NS */
 
 
 /*
@@ -2259,7 +2592,7 @@ domDocument *
 domCreateDoc (
     const char * baseURI,
     int          storeLineColumn
-    )
+)
 {
     Tcl_HashEntry *h;
     int            hnew;
@@ -2275,9 +2608,9 @@ domCreateDoc (
     doc->nslen          =  4;
     doc->namespaces     = (domNS**) MALLOC (sizeof (domNS*) * doc->nslen);
     
-    /* We malloc and initialze the baseURIs hash table here to avoid
+    /* We malloc and initialize the baseURIs hash table here to avoid
        cluttering of the code all over the place with checks. */
-    doc->baseURIs = MALLOC (sizeof (Tcl_HashTable));
+    doc->baseURIs = TMALLOC (Tcl_HashTable);
     Tcl_InitHashTable (doc->baseURIs, TCL_ONE_WORD_KEYS);
 
     TDomThreaded(
@@ -2297,8 +2630,6 @@ domCreateDoc (
         h = Tcl_CreateHashEntry (doc->baseURIs, (char*)rootNode, &hnew);
         Tcl_SetHashValue (h, tdomstrdup (baseURI));
         rootNode->nodeFlags |= HAS_BASEURI;
-    } else {
-        rootNode->nodeFlags = 0;
     }
     rootNode->namespace     = 0;
     h = Tcl_CreateHashEntry(&HASHTAB(doc,tdom_tagNames), "", &hnew);
@@ -2307,14 +2638,13 @@ domCreateDoc (
     rootNode->ownerDocument = doc;
     rootNode->parentNode    = NULL;
     rootNode->firstChild    = rootNode->lastChild = NULL;
-#ifdef TDOM_NS
     rootNode->firstAttr     = domCreateXMLNamespaceNode (rootNode);
-#endif
     if (storeLineColumn) {
         lc = (domLineColumn*) ( ((char*)rootNode) + sizeof(domNode));
         rootNode->nodeFlags |= HAS_LINE_COLUMN;
         lc->line            = 0;
         lc->column          = 0;
+        lc->byteIndex       = 0;
     }
     doc->rootNode = rootNode;
 
@@ -2327,7 +2657,6 @@ domCreateDoc (
 \--------------------------------------------------------------------------*/
 domDocument *
 domCreateDocument (
-    Tcl_Interp *interp,
     const char *uri,
     char       *documentElementTagName
 )
@@ -2344,31 +2673,7 @@ domCreateDocument (
         domSplitQName (documentElementTagName, prefix, &localName);
         DBG(fprintf(stderr, 
                     "rootName: -->%s<--, prefix: -->%s<--, localName: -->%s<--\n", 
-                    documentElementTagName, prefix, localName);)
-        if (prefix[0] != '\0') {
-            if (!domIsNCNAME (prefix)) {
-                if (interp) {
-                    Tcl_SetObjResult(interp, 
-                                     Tcl_NewStringObj("invalid prefix name", -1));
-                }
-                return NULL;
-            }
-        }
-        if (!domIsNCNAME (localName)) {
-            if (interp) {
-                Tcl_SetObjResult(interp, 
-                                 Tcl_NewStringObj("invalid local name", -1));
-            }
-            return NULL;
-        }
-    } else {
-        if (!domIsNAME (documentElementTagName)) {
-            if (interp) {
-                Tcl_SetObjResult(interp, 
-                                 Tcl_NewStringObj("invalid root element name", -1));
-            }
-            return NULL;
-        }
+                    documentElementTagName, prefix, localName););
     }
     doc = domCreateDoc (NULL, 0);
 
@@ -2377,7 +2682,6 @@ domCreateDocument (
     node = (domNode*) domAlloc(sizeof(domNode));
     memset(node, 0, sizeof(domNode));
     node->nodeType        = ELEMENT_NODE;
-    node->nodeFlags       = 0;
     node->nodeNumber      = NODE_NO(doc);
     node->ownerDocument   = doc;
     node->nodeName        = (char *)&(h->key);
@@ -2582,12 +2886,12 @@ domDeleteNode (
     TDomThreaded (    
         if (shared) {
             if (doc->deletedNodes) {
-                doc->deletedNodes->nextDeleted = node;
+                node->nextSibling = doc->deletedNodes;
             } else {
-                doc->deletedNodes = node;
+                node->nextSibling = NULL;
             }
+            doc->deletedNodes = node;
             node->nodeFlags |= IS_DELETED;
-            node->nextDeleted = NULL;
         }
     )
     MutationEvent3(DOMNodeRemoved, childToRemove, node);
@@ -2720,7 +3024,7 @@ domFreeDocument (
     FREE (doc->baseURIs);
     
     /*-----------------------------------------------------------
-    | delete xpath cache hash table
+    | delete XPath cache hash table
     \-----------------------------------------------------------*/
     if (doc->xpathCache) {
         entryPtr = Tcl_FirstHashEntry (doc->xpathCache, &search);
@@ -2806,7 +3110,7 @@ domSetAttribute (
             }
         }
         FREE (attr->nodeValue);
-        attr->valueLength = strlen(attributeValue);
+        attr->valueLength = (domLength)strlen(attributeValue);
         attr->nodeValue   = (char*)MALLOC(attr->valueLength+1);
         strcpy(attr->nodeValue, attributeValue);
     } else {
@@ -2822,7 +3126,7 @@ domSetAttribute (
         attr->namespace   = 0;
         attr->nodeName    = (char *)&(h->key);
         attr->parentNode  = node;
-        attr->valueLength = strlen(attributeValue);
+        attr->valueLength = (domLength)strlen(attributeValue);
         attr->nodeValue   = (char*)MALLOC(attr->valueLength+1);
         strcpy(attr->nodeValue, attributeValue);
 
@@ -2927,7 +3231,7 @@ domSetAttributeNS (
         attr = attr->nextSibling;
     }
     if (attr) {
-        DBG(fprintf (stderr, "domSetAttributeNS: reseting existing attribute %s ; old value: %s\n", attr->nodeName, attr->nodeValue);)
+        DBG(fprintf (stderr, "domSetAttributeNS: resetting existing attribute %s ; old value: %s\n", attr->nodeName, attr->nodeValue);)
         if (attr->nodeFlags & IS_ID_ATTRIBUTE) {
             h = Tcl_FindHashEntry (node->ownerDocument->ids, attr->nodeValue);
             if (h) {
@@ -2938,7 +3242,7 @@ domSetAttributeNS (
             }
         }
         FREE (attr->nodeValue);
-        attr->valueLength = strlen(attributeValue);
+        attr->valueLength = (domLength)strlen(attributeValue);
         attr->nodeValue   = (char*)MALLOC(attr->valueLength+1);
         strcpy(attr->nodeValue, attributeValue);
     } else {
@@ -2990,7 +3294,7 @@ domSetAttributeNS (
         }
         attr->nodeName    = (char *)&(h->key);
         attr->parentNode  = node;
-        attr->valueLength = strlen(attributeValue);
+        attr->valueLength = (domLength)strlen(attributeValue);
         attr->nodeValue   = (char*)MALLOC(attr->valueLength+1);
         strcpy(attr->nodeValue, attributeValue);
 
@@ -3095,7 +3399,7 @@ domRemoveAttributeNS (
         domSplitQName (attr->nodeName, prefix, &str);
         if (strcmp(localName,str)==0) {
             ns = domGetNamespaceByIndex(node->ownerDocument, attr->namespace);
-            if (strcmp(ns->uri, uri)==0) {
+            if (ns && strcmp(ns->uri, uri)==0) {
                 if (previous) {
                     previous->nextSibling = attr->nextSibling;
                 } else {
@@ -3225,7 +3529,7 @@ domException
 domSetNodeValue (
     domNode    *node,
     const char *nodeValue,
-    int         valueLen
+    domLength   valueLen
 )
 {
     domTextNode   *textnode;
@@ -3281,7 +3585,7 @@ domRemoveChild (
         /* If node is the root node of a document and child
            is in deed a child of this node, then 
            child->parentNode will be NULL. In this case, we
-           loop throu the childs of node, to see, if the child
+           loop throu the children of node, to see, if the child
            is valid. */
         if (node->ownerDocument->rootNode == node) {
             n = node->firstChild;
@@ -3506,7 +3810,7 @@ domInsertBefore (
             /* If node is the root node of a document and referenceChild
                is in deed a child of this node, then 
                referenceChild->parentNode will be NULL. In this case, we
-               loop throu the childs of node, to see, if the referenceChild
+               loop throu the children of node, to see, if the referenceChild
                is valid. */
             if (node->ownerDocument->rootNode == node) {
                 n = node->firstChild;
@@ -3546,10 +3850,10 @@ domInsertBefore (
             /* For now, we simply don't allow the rootNode of
                another element as childToInsert. The way to go may
                be simply to treat the rootNode as DocumentFragment
-               and to insert all childs of that rootNode before the
+               and to insert all children of that rootNode before the
                referenceChild.  This would result in a document
                without documentElement, which then should be
-               handled right by other methods. This is planed, but
+               handled right by other methods. This is planned, but
                not carefully considered, yet.  */
             return NOT_SUPPORTED_ERR;
         }
@@ -3683,7 +3987,7 @@ domReplaceChild (
         /* If node is the root node of a document and oldChild
            is in deed a child of this node, then 
            oldChild->parentNode will be NULL. In this case, we
-           loop throu the childs of node, to see, if the oldChild
+           loop throu the children of node, to see, if the oldChild
            is valid. */
         if (node->ownerDocument->rootNode == node) {
             n = node->firstChild;
@@ -3806,7 +4110,7 @@ domTextNode *
 domNewTextNode(
     domDocument *doc,
     const char  *value,
-    int          length,
+    domLength    length,
     domNodeType  nodeType	
 )
 {
@@ -3815,8 +4119,6 @@ domNewTextNode(
     node = (domTextNode*) domAlloc(sizeof(domTextNode));
     memset(node, 0, sizeof(domTextNode));
     node->nodeType      = nodeType;
-    node->nodeFlags     = 0;
-    node->namespace     = 0;
     node->nodeNumber    = NODE_NO(doc);
     node->ownerDocument = doc;
     node->valueLength   = length;
@@ -3839,11 +4141,11 @@ domNewTextNode(
 void
 domEscapeCData (
     char        *value,
-    int          length,
+    domLength    length,
     Tcl_DString *escapedData
 )
 {
-    int i, start = 0;
+    domLength i, start = 0;
     char *pc;
 
     Tcl_DStringInit (escapedData);
@@ -3871,7 +4173,6 @@ domEscapeCData (
     }
 }
 
-
 /*---------------------------------------------------------------------------
 |   domAppendNewTextNode
 |
@@ -3880,14 +4181,14 @@ domTextNode *
 domAppendNewTextNode(
     domNode     *parent,
     char        *value,
-    int          length,
+    domLength    length,
     domNodeType  nodeType,
     int          disableOutputEscaping
 )
 {
     domTextNode   *node;
 
-    if (!length) {
+    if (!length && (nodeType == TEXT_NODE)) {
         return NULL;
     }
 
@@ -3906,11 +4207,9 @@ domAppendNewTextNode(
     node = (domTextNode*) domAlloc(sizeof(domTextNode));
     memset(node, 0, sizeof(domTextNode));
     node->nodeType      = nodeType;
-    node->nodeFlags     = 0;
     if (disableOutputEscaping) {
         node->nodeFlags |= DISABLE_OUTPUT_ESCAPING;
     }
-    node->namespace     = 0;
     node->nodeNumber    = NODE_NO(parent->ownerDocument);
     node->ownerDocument = parent->ownerDocument;
     node->valueLength   = length;
@@ -3983,7 +4282,7 @@ domAppendNewElementNode(
     }
 
     /*--------------------------------------------------------
-    |   re-use existing namespace or create a new one
+    |   reuse existing namespace or create a new one
     \-------------------------------------------------------*/
     if (uri) {
         domSplitQName (tagName, prefix, &localname);
@@ -4043,7 +4342,7 @@ domAppendData (
                                    a TEXT_NODE, COMMENT_NODE or 
                                    CDATA_SECTION_NODE*/
     char        *value,         /* The data to append */ 
-    int          length,        /* The length of value in byte */
+    domLength    length,        /* The length of value in byte */
     int          disableOutputEscaping   /* If true, disable output 
                                             escaping on the node */
     )
@@ -4249,7 +4548,7 @@ domAddNSToNode (
     attr->namespace   = ns->index;
     attr->nodeName    = (char *)&(h->key);
     attr->parentNode  = node;
-    attr->valueLength = strlen(nsToAdd->uri);
+    attr->valueLength = (domLength)strlen(nsToAdd->uri);
     attr->nodeValue   = (char*)MALLOC(attr->valueLength+1);
     strcpy(attr->nodeValue, nsToAdd->uri);
 
@@ -4326,9 +4625,9 @@ domProcessingInstructionNode *
 domNewProcessingInstructionNode(
     domDocument *doc,
     const char  *targetValue,
-    int          targetLength,
+    domLength    targetLength,
     const char  *dataValue,
-    int          dataLength
+    domLength    dataLength
 )
 {
     domProcessingInstructionNode   *node;
@@ -4336,8 +4635,6 @@ domNewProcessingInstructionNode(
     node = (domProcessingInstructionNode*) domAlloc(sizeof(domProcessingInstructionNode));
     memset(node, 0, sizeof(domProcessingInstructionNode));
     node->nodeType      = PROCESSING_INSTRUCTION_NODE;
-    node->nodeFlags     = 0;
-    node->namespace     = 0;
     node->nodeNumber    = NODE_NO(doc);
     node->ownerDocument = doc;
     node->targetLength  = targetLength;
@@ -4368,8 +4665,7 @@ domNewProcessingInstructionNode(
 domNode *
 domNewElementNode(
     domDocument *doc,
-    const char  *tagName,
-    domNodeType  nodeType		
+    const char  *tagName
 )
 {
     domNode       *node;
@@ -4379,9 +4675,7 @@ domNewElementNode(
     h = Tcl_CreateHashEntry(&HASHTAB(doc, tdom_tagNames), tagName, &hnew);
     node = (domNode*) domAlloc(sizeof(domNode));
     memset(node, 0, sizeof(domNode));
-    node->nodeType      = nodeType;
-    node->nodeFlags     = 0;
-    node->namespace     = 0;
+    node->nodeType      = ELEMENT_NODE;
     node->nodeNumber    = NODE_NO(doc);
     node->ownerDocument = doc;
     node->nodeName      = (char *)&(h->key);
@@ -4406,8 +4700,7 @@ domNode *
 domNewElementNodeNS (
     domDocument *doc,
     const char  *tagName,
-    const char  *uri,
-    domNodeType  nodeType		
+    const char  *uri
 )
 {
     domNode       *node;
@@ -4417,17 +4710,19 @@ domNewElementNodeNS (
     const char    *localname;
     domNS         *ns;
 
+    domSplitQName (tagName, prefix, &localname);
+    if (prefix[0] == '\0' && uri[0] == '\0') {
+        return NULL;
+    }
+
     h = Tcl_CreateHashEntry(&HASHTAB(doc, tdom_tagNames), tagName, &hnew);
     node = (domNode*) domAlloc(sizeof(domNode));
     memset(node, 0, sizeof(domNode));
-    node->nodeType      = nodeType;
-    node->nodeFlags     = 0;
-    node->namespace     = 0;
+    node->nodeType      = ELEMENT_NODE;
     node->nodeNumber    = NODE_NO(doc);
     node->ownerDocument = doc;
     node->nodeName      = (char *)&(h->key);
 
-    domSplitQName (tagName, prefix, &localname);
     ns = domNewNamespace(doc, prefix, uri);
     node->namespace = ns->index;
 
@@ -4468,15 +4763,17 @@ domCloneNode (
                                          pinode->dataLength);
     }
     if (node->nodeType != ELEMENT_NODE) {
-        domTextNode *tnode = (domTextNode*)node;
-        return (domNode*) domNewTextNode(tnode->ownerDocument,
-                                         tnode->nodeValue, tnode->valueLength,
-					 tnode->nodeType);
+        domTextNode *t1node, *tnode = (domTextNode*)node;
+        t1node = domNewTextNode(tnode->ownerDocument, tnode->nodeValue,
+                                tnode->valueLength, tnode->nodeType);
+        t1node->info = tnode->info;
+        t1node->nodeFlags = tnode->nodeFlags;
+        return (domNode*) t1node;
     }
 
-    n = domNewElementNode(node->ownerDocument, node->nodeName, node->nodeType);
+    n = domNewElementNode(node->ownerDocument, node->nodeName);
     n->namespace = node->namespace;
-
+    n->info = node->info;
 
     /*------------------------------------------------------------------
     |   copy attributes (if any)
@@ -4485,9 +4782,7 @@ domCloneNode (
     while (attr != NULL) {
         nattr = domSetAttribute (n, attr->nodeName, attr->nodeValue );
         nattr->namespace = attr->namespace;
-        if (attr->nodeFlags & IS_NS_NODE) {
-            nattr->nodeFlags |= IS_NS_NODE;
-        }
+        nattr->nodeFlags = attr->nodeFlags;
         attr = attr->nextSibling;
     }
 
@@ -4626,7 +4921,7 @@ domCopyTo (
             if (copyNS) {
                 /* If copyNS is true, then all namespaces in scope
                  * (including the one declared with the node to copy)
-                 * are allready copied over. */
+                 * are already copied over. */
                 attr = attr->nextSibling;
                 continue;
                 
@@ -4687,7 +4982,7 @@ domXPointerChild (
     char         * element,
     char         * attrName,
     char         * attrValue,
-    int            attrLen,
+    domLength      attrLen,
     domAddCallback addCallback,
     void         * clientData
 )
@@ -4766,7 +5061,7 @@ domXPointerXSibling (
     char         * element,
     char         * attrName,
     char         * attrValue,
-    int            attrLen,
+    domLength      attrLen,
     domAddCallback addCallback,
     void         * clientData
 )
@@ -4861,7 +5156,7 @@ domXPointerDescendant (
     char         * element,
     char         * attrName,
     char         * attrValue,
-    int            attrLen,
+    domLength      attrLen,
     domAddCallback addCallback,
     void         * clientData
 )
@@ -4920,7 +5215,7 @@ domXPointerDescendant (
             }
         }
         if (!found) {
-            /* recurs into childs */
+            /* recurs into children */
             result = domXPointerDescendant (child, all, instance, i,
                                             type, element, attrName,
                                             attrValue, attrLen,
@@ -4953,19 +5248,18 @@ domXPointerAncestor (
     char         * element,
     char         * attrName,
     char         * attrValue,
-    int            attrLen,
+    domLength      attrLen,
     domAddCallback addCallback,
     void         * clientData
 )
 {
     domNode     *ancestor;
     domAttrNode *attr;
-    int          found=0, result;
+    int          result;
 
 
     ancestor = node->parentNode;
     if (ancestor) {
-        found = 0;
         if ((type == ALL_NODES) || (ancestor->nodeType == type)) {
             if ((element == NULL) ||
                 ((ancestor->nodeType == ELEMENT_NODE) && (strcmp(ancestor->nodeName,element)==0))
@@ -4977,7 +5271,6 @@ domXPointerAncestor (
                         if (result) {
                             return result;
                         }
-                        found = 1;
                     }
                 } else {
                     attr = ancestor->firstAttr;
@@ -4995,7 +5288,6 @@ domXPointerAncestor (
                                 if (result) {
                                     return result;
                                 }
-                                found = 1;
                             }
                         }
                         attr = attr->nextSibling;
@@ -5022,6 +5314,8 @@ domXPointerAncestor (
 |   type tdomCmdReadInfo
 |
 \--------------------------------------------------------------------------*/
+/* The struct members until the tdom cmd specific elements must be the
+ * same as for domReadInfo. */
 typedef struct _tdomCmdReadInfo {
 
     XML_Parser        parser;
@@ -5029,11 +5323,16 @@ typedef struct _tdomCmdReadInfo {
     domNode          *currentNode;
     int               depth;
     int               ignoreWhiteSpaces;
+    int               cdataSection;
     Tcl_DString      *cdata;
-    TEncoding        *encoding_8bit;
     int               storeLineColumn;
+    domLength         textStartLine;
+    domLength         textStartColumn;
+    domLength         textStartByteIndex;
+    int               ignorexmlns;
     int               feedbackAfter;
-    int               lastFeedbackPosition;
+    Tcl_Obj          *feedbackCmd;
+    XML_Index         nextFeedbackPosition;
     Tcl_Interp       *interp;
     int               activeNSsize;
     int               activeNSpos;
@@ -5042,20 +5341,25 @@ typedef struct _tdomCmdReadInfo {
     int               baseURIstackPos;
     domActiveBaseURI *baseURIstack;
     int               insideDTD;
+#ifndef TDOM_NO_SCHEMA
+    SchemaData       *sdata;
+#endif
+    int               status;
     /* Now the tdom cmd specific elements */
     int               tdomStatus;
     Tcl_Obj          *extResolver;
+    TclGenExpatInfo  *expatinfo;  /* Use read-only ! */
 
 } tdomCmdReadInfo;
 
-EXTERN int tcldom_returnDocumentObj (Tcl_Interp *interp, 
-                                     domDocument *document,
-                                     int setVariable, Tcl_Obj *var_name,
-                                     int trace, int forOwnerDocument);
+int tcldom_returnDocumentObj (Tcl_Interp *interp, 
+                              domDocument *document,
+                              Tcl_Obj *var_name,
+                              int trace, int forOwnerDocument);
 
 void
 tdom_freeProc (
-    Tcl_Interp *interp,
+    Tcl_Interp *UNUSED(interp),
     void       *userData
 )
 {
@@ -5108,8 +5412,10 @@ tdom_resetProc (
     info->currentNode       = NULL;
     info->depth             = 0;
     info->feedbackAfter     = 0;
+    info->ignorexmlns       = 0;
     Tcl_DStringSetLength (info->cdata, 0);
-    info->lastFeedbackPosition = 0;
+    info->textStartLine     = 0;
+    info->nextFeedbackPosition = info->feedbackAfter;
     info->interp            = interp;
     info->activeNSpos       = -1;
     info->insideDTD         = 0;
@@ -5120,7 +5426,7 @@ tdom_resetProc (
 
 void
 tdom_initParseProc (
-    Tcl_Interp *interp,
+    Tcl_Interp *UNUSED(interp),
     void       *userData
     )
 {
@@ -5135,50 +5441,75 @@ tdom_initParseProc (
     info->baseURIstack[0].baseURI = XML_GetBase (info->parser);
     info->baseURIstack[0].depth = 0;
     info->tdomStatus = 2;
-    
+    info->status = 0;
+    info->expatinfo->cdataStartLine = 0;
 }
 
 static void
 tdom_charDataHandler (
     void        *userData,
     const char  *s,
-    int          len
+    domLength    len
 )
 {
-    domReadInfo   *info = userData;
+    tdomCmdReadInfo *info = (tdomCmdReadInfo *) userData;
 
     Tcl_DStringAppend (info->cdata, s, len);
-    DispatchPCDATA (info);
+    if (info->storeLineColumn) {
+        if (!info->textStartLine) {
+            info->textStartLine = info->expatinfo->cdataStartLine;
+            info->textStartColumn = info->expatinfo->cdataStartColumn;
+            info->textStartByteIndex = info->expatinfo->cdataStartByteIndex;
+        }
+    }
+    DispatchPCDATA ((domReadInfo*) info);
     return;
 }
 
-int
-TclTdomObjCmd (dummy, interp, objc, objv)
-     ClientData dummy;
-     Tcl_Interp *interp;
-     int objc;
-     Tcl_Obj *CONST objv[];
+static void
+tdom_startCDATA (
+    void        *userData
+    )
 {
-    char            *method, *encodingName;
+    tdomCmdReadInfo   *info = (tdomCmdReadInfo *) userData;
+
+    DispatchPCDATA ((domReadInfo*) info);
+    info->cdataSection = 1;
+    if (info->storeLineColumn) {
+        info->textStartLine = (domLength)XML_GetCurrentLineNumber (info->parser);
+        info->textStartColumn = (domLength)XML_GetCurrentColumnNumber (info->parser);
+        info->textStartByteIndex = (domLength)XML_GetCurrentByteIndex (info->parser);
+    }
+}
+
+int
+TclTdomObjCmd (
+    ClientData UNUSED(dummy),
+    Tcl_Interp *interp,
+    int objc,
+    Tcl_Obj *const objv[]
+    )
+{
     CHandlerSet     *handlerSet;
-    int              methodIndex, result, bool;
+    int              methodIndex, result, boolVal;
     tdomCmdReadInfo *info;
     TclGenExpatInfo *expat;
     Tcl_Obj         *newObjName = NULL;
-    TEncoding       *encoding;
 
-    static CONST84 char *tdomMethods[] = {
+    static const char *tdomMethods[] = {
         "enable", "getdoc",
-        "setResultEncoding", "setStoreLineColumn",
+        "setStoreLineColumn",
         "setExternalEntityResolver", "keepEmpties",
-        "remove",
+        "remove", "ignorexmlns", "keepCDATA",
+        "keepTextStart",
         NULL
     };
     enum tdomMethod {
         m_enable, m_getdoc,
-        m_setResultEncoding, m_setStoreLineColumn,
+        m_setStoreLineColumn,
         m_setExternalEntityResolver, m_keepEmpties,
-        m_remove
+        m_remove, m_ignorexmlns, m_keepCDATA,
+        m_keepTextStart
     };
 
     if (objc < 3 || objc > 4) {
@@ -5191,7 +5522,6 @@ TclTdomObjCmd (dummy, interp, objc, objv)
         return TCL_ERROR;
     }
 
-    method = Tcl_GetString(objv[2]);
     if (Tcl_GetIndexFromObj (interp, objv[2], tdomMethods, "method", 0,
                              &methodIndex) != TCL_OK)
     {
@@ -5206,6 +5536,13 @@ TclTdomObjCmd (dummy, interp, objc, objv)
         return TCL_ERROR;
 
     case m_enable:
+        expat = GetExpatInfo (interp, objv[1]);
+        if (expat->parsingState != 0) {
+            Tcl_SetResult (interp, 
+                           "Parser is not in init or reset state.", NULL);
+            return TCL_ERROR;
+        }
+
         handlerSet = CHandlerSetCreate ("tdom");
         handlerSet->ignoreWhiteCDATAs       = 1;
         handlerSet->resetProc               = tdom_resetProc;
@@ -5215,40 +5552,27 @@ TclTdomObjCmd (dummy, interp, objc, objv)
         handlerSet->elementstartcommand     = startElement;
         handlerSet->elementendcommand       = endElement;
         handlerSet->datacommand             = tdom_charDataHandler;
-/*         handlerSet->datacommand             = characterDataHandler; */
         handlerSet->commentCommand          = commentHandler;
         handlerSet->picommand               = processingInstructionHandler;
         handlerSet->entityDeclCommand       = entityDeclHandler;
         handlerSet->startDoctypeDeclCommand = startDoctypeDeclHandler;
         handlerSet->endDoctypeDeclCommand   = endDoctypeDeclHandler;
 
-        expat = GetExpatInfo (interp, objv[1]);
-
         info = (tdomCmdReadInfo *) MALLOC (sizeof (tdomCmdReadInfo));
+        memset(info, 0, sizeof(tdomCmdReadInfo));
         info->parser            = expat->parser;
-        info->document          = NULL;
-        info->currentNode       = NULL;
-        info->depth             = 0;
         info->ignoreWhiteSpaces = 1;
         info->cdata             = (Tcl_DString*) MALLOC (sizeof (Tcl_DString));
         Tcl_DStringInit (info->cdata);
-        info->encoding_8bit     = 0;
-        info->storeLineColumn   = 0;
-        info->feedbackAfter     = 0;
-        info->lastFeedbackPosition = 0;
         info->interp            = interp;
         info->activeNSpos       = -1;
         info->activeNSsize      = 8;
         info->activeNS          = 
             (domActiveNS*) MALLOC(sizeof(domActiveNS) * info->activeNSsize);
-        info->baseURIstackPos   = 0;
         info->baseURIstackSize  = INITIAL_BASEURISTACK_SIZE;
         info->baseURIstack      = (domActiveBaseURI*) 
             MALLOC (sizeof(domActiveBaseURI) * info->baseURIstackSize);
-        info->insideDTD         = 0;
-        info->tdomStatus        = 0;
-        info->extResolver       = NULL;
-
+        info->expatinfo         = expat;
         handlerSet->userData    = info;
 
         CHandlerSetInstall (interp, objv[1], handlerSet);
@@ -5262,50 +5586,15 @@ TclTdomObjCmd (dummy, interp, objc, objv)
         }
         expat = GetExpatInfo (interp, objv[1]);
         if (info->tdomStatus != 2 || !expat->finished) {
-            Tcl_SetResult (interp, "No DOM tree avaliable.", NULL);
+            Tcl_SetResult (interp, "No DOM tree available.", NULL);
             return TCL_ERROR;
         }
         domSetDocumentElement (info->document);
-        result = tcldom_returnDocumentObj (interp, info->document, 0,
+        result = tcldom_returnDocumentObj (interp, info->document,
                                            newObjName, 0, 0);
         info->document = NULL;
         return result;
 
-    case m_setResultEncoding:
-        info = CHandlerSetGetUserData (interp, objv[1], "tdom");
-        if (!info) {
-            Tcl_SetResult (interp, "parser object isn't tdom enabled.", NULL);
-            return TCL_ERROR;
-        }
-        if (info->encoding_8bit == NULL) {
-            Tcl_AppendResult (interp, "UTF-8", NULL);
-        }
-        else {
-            Tcl_AppendResult (interp,
-                              tdom_GetEncodingName (info->encoding_8bit),
-                              NULL);
-        }
-        if (objc == 4) {
-            encodingName = Tcl_GetString(objv[3]);
-
-            if (   (strcmp(encodingName, "UTF-8") == 0)
-                 ||(strcmp(encodingName, "UTF8" ) == 0)
-                 ||(strcmp(encodingName, "utf-8") == 0)
-                 ||(strcmp(encodingName, "utf8" ) == 0)) {
-
-                info->encoding_8bit = NULL;
-            } else {
-                encoding = tdom_GetEncoding ( encodingName );
-                if (encoding == NULL) {
-                    Tcl_AppendResult(interp, "encoding not found", NULL);
-                    return TCL_ERROR;
-                }
-                info->encoding_8bit = encoding;
-            }
-        }
-        info->tdomStatus = 1;
-        break;
-        
     case m_setStoreLineColumn:
         info = CHandlerSetGetUserData (interp, objv[1], "tdom");
         if (!info) {
@@ -5314,8 +5603,10 @@ TclTdomObjCmd (dummy, interp, objc, objv)
         }
         Tcl_SetIntObj (Tcl_GetObjResult (interp), info->storeLineColumn);
         if (objc == 4) {
-            Tcl_GetBooleanFromObj (interp, objv[3], &bool);
-            info->storeLineColumn = bool;
+            if (Tcl_GetBooleanFromObj (interp, objv[3], &boolVal) != TCL_OK) {
+                return TCL_ERROR;
+            }
+            info->storeLineColumn = boolVal;
         }
         info->tdomStatus = 1;
         break;
@@ -5330,7 +5621,7 @@ TclTdomObjCmd (dummy, interp, objc, objv)
 
     case m_setExternalEntityResolver:
         if (objc != 4) {
-            Tcl_SetResult (interp, "You must name a tcl command as external entity resolver for setExternalEntityResolver.", NULL);
+            Tcl_SetResult (interp, "You must name a Tcl command as external entity resolver for setExternalEntityResolver.", NULL);
             return TCL_ERROR;
         }
         info = CHandlerSetGetUserData (interp, objv[1], "tdom");
@@ -5357,17 +5648,93 @@ TclTdomObjCmd (dummy, interp, objc, objv)
             return TCL_ERROR;
         }
         handlerSet = CHandlerSetGet (interp, objv[1], "tdom");
+        if (!handlerSet) {
+            Tcl_SetResult (interp, "parser object isn't tdom enabled.", NULL);
+            return TCL_ERROR;
+        }
         info = handlerSet->userData;
         if (!info) {
             Tcl_SetResult (interp, "parser object isn't tdom enabled.", NULL);
             return TCL_ERROR;
         }
         Tcl_SetIntObj (Tcl_GetObjResult (interp), info->ignoreWhiteSpaces);
-        Tcl_GetBooleanFromObj (interp, objv[3], &bool);
-        info->ignoreWhiteSpaces = !bool;
-        handlerSet->ignoreWhiteCDATAs = !bool;
+        if (Tcl_GetBooleanFromObj (interp, objv[3], &boolVal) != TCL_OK) {
+            return TCL_ERROR;
+        }
+        info->ignoreWhiteSpaces = !boolVal;
+        handlerSet->ignoreWhiteCDATAs = !boolVal;
         info->tdomStatus = 1;
         break;
+
+    case m_keepCDATA:
+        if (objc != 4) {
+            Tcl_SetResult (interp, "wrong # of args for method keepCDATA.",
+                           NULL);
+            return TCL_ERROR;
+        }
+        handlerSet = CHandlerSetGet (interp, objv[1], "tdom");
+        if (!handlerSet) {
+            Tcl_SetResult (interp, "parser object isn't tdom enabled.", NULL);
+            return TCL_ERROR;
+        }
+        info = handlerSet->userData;
+        if (!info) {
+            Tcl_SetResult (interp, "parser object isn't tdom enabled.", NULL);
+            return TCL_ERROR;
+        }
+        if (Tcl_GetBooleanFromObj (interp, objv[3], &boolVal) != TCL_OK) {
+            return TCL_ERROR;
+        }
+        if (boolVal) {
+            handlerSet->startCdataSectionCommand = tdom_startCDATA;
+            handlerSet->endCdataSectionCommand = endCDATA;
+        } else {
+            handlerSet->startCdataSectionCommand = NULL;
+            handlerSet->endCdataSectionCommand = NULL;
+        }
+        info->tdomStatus = 1;
+        break;
+        
+    case m_keepTextStart:
+        if (objc != 4) {
+            Tcl_SetResult (interp, "wrong # of args for method keepCDATA.",
+                           NULL);
+            return TCL_ERROR;
+        }
+        handlerSet = CHandlerSetGet (interp, objv[1], "tdom");
+        if (!handlerSet) {
+            Tcl_SetResult (interp, "parser object isn't tdom enabled.", NULL);
+            return TCL_ERROR;
+        }
+        info = handlerSet->userData;
+        if (!info) {
+            Tcl_SetResult (interp, "parser object isn't tdom enabled.", NULL);
+            return TCL_ERROR;
+        }
+        if (Tcl_GetBooleanFromObj (interp, objv[3], &boolVal) != TCL_OK) {
+            return TCL_ERROR;
+        }
+        expat = GetExpatInfo (interp, objv[1]);
+        expat->keepTextStart = boolVal;
+        expat->cdataStartLine = 0;
+        break;
+        
+    case m_ignorexmlns:
+        info = CHandlerSetGetUserData (interp, objv[1], "tdom");
+        if (!info) {
+            Tcl_SetResult (interp, "parser object isn't tdom enabled.", NULL);
+            return TCL_ERROR;
+        }
+        Tcl_SetIntObj (Tcl_GetObjResult (interp), info->ignorexmlns);
+        if (objc == 4) {
+            if (Tcl_GetBooleanFromObj (interp, objv[3], &boolVal) != TCL_OK) {
+                return TCL_ERROR;
+            }
+            info->ignorexmlns = boolVal;
+        }
+        info->tdomStatus = 1;
+        break;
+
     }
 
     return TCL_OK;
